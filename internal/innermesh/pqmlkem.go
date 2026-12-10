@@ -1,6 +1,9 @@
 package innermesh
 
-import "os"
+import (
+	"os"
+	"sync"
+)
 
 // NetBird reads its ML-KEM client settings from these variables; the embed
 // API has no option for them. They are the documented counterparts of
@@ -10,19 +13,43 @@ const (
 	envPqMlkemStrict  = "NB_PQ_MLKEM_STRICT"
 )
 
-// applyPqMlkem sets the ML-KEM variables for the embedded client when the
-// bundle turns ML-KEM on. Strict implies enabled. When the bundle leaves it
-// off, nothing is set: the management account floor still applies, and a
-// value the daemon was started with stays in force.
+// pqMlkemEnv records which variables a bundle set in this process, so that a
+// later profile with ML-KEM off clears them again without touching a value
+// the daemon was started with.
+var pqMlkemEnv struct {
+	sync.Mutex
+	setEnabled, setStrict bool
+}
+
+// applyPqMlkem sets the ML-KEM variables for the embedded client from the
+// profile: on sets NB_ENABLE_PQ_MLKEM, strict also sets NB_PQ_MLKEM_STRICT
+// (strict implies enabled). A variable this process set for an earlier
+// profile is removed when the current profile leaves it off; a value the
+// daemon was started with stays, and the management account floor applies
+// either way.
 func applyPqMlkem(cfg Config) error {
-	if !cfg.PqMlkemEnabled && !cfg.PqMlkemStrict {
-		return nil
-	}
-	if err := os.Setenv(envPqMlkemEnabled, "true"); err != nil {
+	pqMlkemEnv.Lock()
+	defer pqMlkemEnv.Unlock()
+	enabled := cfg.PqMlkemEnabled || cfg.PqMlkemStrict
+	if err := setOrClear(envPqMlkemEnabled, enabled, &pqMlkemEnv.setEnabled); err != nil {
 		return err
 	}
-	if cfg.PqMlkemStrict {
-		return os.Setenv(envPqMlkemStrict, "true")
+	return setOrClear(envPqMlkemStrict, cfg.PqMlkemStrict, &pqMlkemEnv.setStrict)
+}
+
+func setOrClear(name string, on bool, setByUs *bool) error {
+	if on {
+		if err := os.Setenv(name, "true"); err != nil {
+			return err
+		}
+		*setByUs = true
+		return nil
+	}
+	if *setByUs {
+		if err := os.Unsetenv(name); err != nil {
+			return err
+		}
+		*setByUs = false
 	}
 	return nil
 }
