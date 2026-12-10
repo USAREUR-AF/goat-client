@@ -26,3 +26,10 @@ First public release of goat-client.
   management URL. The NetBird client writes its last network map there and,
   when management is unreachable at start, comes up from it (USAREUR-AF/goatcore
   ADR 1273).
+- The embedded NetBird client is the fork's sync of NetBird v0.85.0, which
+  carries NetBird's hybrid X25519 + ML-KEM-1024 pre-shared key. An enrollment
+  bundle's `inner_mesh_setup` may set `pq_mlkem_enabled` and `pq_mlkem_strict`
+  (USAREUR-AF/goatcore ADR 1303); the client turns ML-KEM on, or on and strict,
+  to match. The management account floor applies as well, and the client runs
+  the stricter of the two. Older clients do not decode these fields, so a
+  bundle that sets them fails their signature check.

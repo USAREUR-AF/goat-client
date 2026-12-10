@@ -178,6 +178,12 @@ func (n *Netbird) Connect(ctx context.Context) error {
 		opts.ConfigPath = filepath.Join(dir, "config.json")
 		opts.StatePath = filepath.Join(dir, "state.json")
 	}
+	if err := applyPqMlkem(cfg); err != nil {
+		n.mu.Lock()
+		n.state = StateError
+		n.mu.Unlock()
+		return fmt.Errorf("innermesh/netbird: ML-KEM setting: %w", err)
+	}
 	client, err := netbird.New(opts)
 	if err != nil {
 		n.mu.Lock()

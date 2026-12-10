@@ -1,0 +1,65 @@
+package innermesh
+
+import (
+	"os"
+	"testing"
+
+	"github.com/USAREUR-AF/goat-client/internal/bundle"
+)
+
+func TestApplyPqMlkem(t *testing.T) {
+	cases := []struct {
+		name            string
+		cfg             Config
+		enabled, strict string
+	}{
+		{"off leaves both unset", Config{}, "", ""},
+		{"enabled", Config{PqMlkemEnabled: true}, "true", ""},
+		{"strict", Config{PqMlkemEnabled: true, PqMlkemStrict: true}, "true", "true"},
+		{"strict implies enabled", Config{PqMlkemStrict: true}, "true", "true"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envPqMlkemEnabled, "")
+			t.Setenv(envPqMlkemStrict, "")
+			os.Unsetenv(envPqMlkemEnabled)
+			os.Unsetenv(envPqMlkemStrict)
+			if err := applyPqMlkem(tc.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if got := os.Getenv(envPqMlkemEnabled); got != tc.enabled {
+				t.Errorf("%s = %q, want %q", envPqMlkemEnabled, got, tc.enabled)
+			}
+			if got := os.Getenv(envPqMlkemStrict); got != tc.strict {
+				t.Errorf("%s = %q, want %q", envPqMlkemStrict, got, tc.strict)
+			}
+		})
+	}
+}
+
+// A value the daemon was started with stays when the bundle leaves ML-KEM off.
+func TestApplyPqMlkemKeepsDaemonValue(t *testing.T) {
+	t.Setenv(envPqMlkemEnabled, "true")
+	if err := applyPqMlkem(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv(envPqMlkemEnabled); got != "true" {
+		t.Errorf("%s = %q, want the daemon's true", envPqMlkemEnabled, got)
+	}
+}
+
+func TestFromBundleCarriesPqMlkem(t *testing.T) {
+	b := &bundle.EnrollmentBundle{InnerMeshSetup: bundle.InnerMeshSetup{
+		ManagementURL:  "https://mgmt.example.internal",
+		SetupKey:       "setup-key",
+		PqMlkemEnabled: true,
+		PqMlkemStrict:  true,
+	}}
+	c, err := FromBundle(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.PqMlkemEnabled || !c.PqMlkemStrict {
+		t.Errorf("FromBundle dropped the ML-KEM settings: %+v", c)
+	}
+}

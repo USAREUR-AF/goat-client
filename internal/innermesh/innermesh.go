@@ -86,6 +86,13 @@ type Config struct {
 	// empty means "no PSK." Defense-in-depth, not load-bearing.
 	PreSharedKey []byte
 
+	// PqMlkemEnabled and PqMlkemStrict turn on NetBird's ML-KEM
+	// post-quantum pre-shared key and its fail-closed mode for this
+	// client (goatcore ADR 1303). The management account floor applies
+	// as well: the client runs the stricter of the two.
+	PqMlkemEnabled bool
+	PqMlkemStrict  bool
+
 	// BundleDeviceID is the operator-assigned device label from the
 	// EnrollmentBundle (b.DeviceID). FromBundle populates this; the
 	// Mesh implementation composes it with the device-reported deviceID

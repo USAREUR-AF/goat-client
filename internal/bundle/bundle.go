@@ -157,6 +157,15 @@ type InnerMeshSetup struct {
 	// PreSharedKey is the optional WireGuard PSK passed through to
 	// the inner-mesh userspace device. 32 bytes when set.
 	PreSharedKey []byte `cbor:"pre_shared_key,omitempty"`
+
+	// PqMlkemEnabled is the goatnet's NetBird ML-KEM setting (goatcore
+	// ADR 1303), stamped at mint from its pq_mlkem_enabled group_var: the
+	// client derives a hybrid X25519 + ML-KEM-1024 pre-shared key per peer.
+	PqMlkemEnabled bool `cbor:"pq_mlkem_enabled,omitempty"`
+
+	// PqMlkemStrict is pq_mlkem_strict: peer traffic waits until the
+	// derived key is in place. Stamped only with PqMlkemEnabled.
+	PqMlkemStrict bool `cbor:"pq_mlkem_strict,omitempty"`
 }
 
 // HasInnerMesh reports whether the bundle carries enough information
