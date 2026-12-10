@@ -182,6 +182,6 @@ replace github.com/cloudflare/circl => codeberg.org/cunicu/circl v0.0.0-20230801
 
 replace github.com/mailru/easyjson => github.com/netbirdio/easyjson v0.9.0
 
-replace github.com/netbirdio/netbird => github.com/USAREUR-AF/netbird v0.0.0-20261210074610-5993794a0d36
+replace github.com/netbirdio/netbird => github.com/USAREUR-AF/netbird v0.0.0-20261210082405-973ea134936c
 
 replace golang.zx2c4.com/wireguard => github.com/netbirdio/wireguard-go v0.0.0-20260107100953-33b7c9d03db0
