@@ -53,6 +53,8 @@ func FromBundle(b *bundle.EnrollmentBundle) (Config, error) {
 		SetupKey:         b.InnerMeshSetup.SetupKey,
 		AdminAccessToken: b.InnerMeshSetup.AdminAccessToken,
 		BundleDeviceID:   b.DeviceID,
+		PqMlkemEnabled:   b.InnerMeshSetup.PqMlkemEnabled,
+		PqMlkemStrict:    b.InnerMeshSetup.PqMlkemStrict,
 	}
 	if len(b.InnerMeshSetup.PreSharedKey) > 0 {
 		c.PreSharedKey = append([]byte(nil), b.InnerMeshSetup.PreSharedKey...)

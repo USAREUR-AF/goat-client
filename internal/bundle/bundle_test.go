@@ -171,6 +171,8 @@ func TestV0_2BundleRoundTripVerify(t *testing.T) {
 		SetupKey:         "ABCDEFGH-IJKLMNOP",
 		AdminAccessToken: "admin-token-opaque",
 		PreSharedKey:     make([]byte, 32),
+		PqMlkemEnabled:   true,
+		PqMlkemStrict:    true,
 	}
 	b.MobileCert = []byte("-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n")
 	// Re-sign because the payload changed.
@@ -202,6 +204,12 @@ func TestV0_2BundleRoundTripVerify(t *testing.T) {
 	if got.InnerMeshSetup.SetupKey != b.InnerMeshSetup.SetupKey {
 		t.Errorf("InnerMeshSetup.SetupKey: got %q, want %q",
 			got.InnerMeshSetup.SetupKey, b.InnerMeshSetup.SetupKey)
+	}
+	// Verify re-encodes the decoded struct, so a field this client did not
+	// decode would drop out of the payload and fail the signature.
+	if !got.InnerMeshSetup.PqMlkemEnabled || !got.InnerMeshSetup.PqMlkemStrict {
+		t.Errorf("InnerMeshSetup ML-KEM settings: got %v/%v, want true/true",
+			got.InnerMeshSetup.PqMlkemEnabled, got.InnerMeshSetup.PqMlkemStrict)
 	}
 	if err := got.Verify(pub); err != nil {
 		t.Errorf("Verify: %v", err)
