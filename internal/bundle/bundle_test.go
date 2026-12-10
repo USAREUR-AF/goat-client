@@ -173,6 +173,9 @@ func TestV0_2BundleRoundTripVerify(t *testing.T) {
 		PreSharedKey:     make([]byte, 32),
 		PqMlkemEnabled:   true,
 		PqMlkemStrict:    true,
+		// Retired, ignored by goat-client, but decoded so the signature holds.
+		RosenpassEnabled:    true,
+		RosenpassPermissive: true,
 	}
 	b.MobileCert = []byte("-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n")
 	// Re-sign because the payload changed.

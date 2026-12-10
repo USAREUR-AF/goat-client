@@ -42,7 +42,7 @@ func unsetForTest(t *testing.T) {
 	t.Setenv(envPqMlkemStrict, "")
 	os.Unsetenv(envPqMlkemEnabled)
 	os.Unsetenv(envPqMlkemStrict)
-	pqMlkemEnv.setEnabled, pqMlkemEnv.setStrict = false, false
+	pqMlkemEnv.enabled, pqMlkemEnv.strict = envOverride{}, envOverride{}
 }
 
 // A later profile with ML-KEM off clears what an earlier bundle set.
@@ -90,5 +90,23 @@ func TestFromBundleCarriesPqMlkem(t *testing.T) {
 	}
 	if !c.PqMlkemEnabled || !c.PqMlkemStrict {
 		t.Errorf("FromBundle dropped the ML-KEM settings: %+v", c)
+	}
+}
+
+// On then off puts back the value the daemon was started with.
+func TestApplyPqMlkemRestoresDaemonValue(t *testing.T) {
+	unsetForTest(t)
+	t.Setenv(envPqMlkemEnabled, "false")
+	if err := applyPqMlkem(Config{PqMlkemEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv(envPqMlkemEnabled); got != "true" {
+		t.Fatalf("%s = %q after on, want true", envPqMlkemEnabled, got)
+	}
+	if err := applyPqMlkem(Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := os.LookupEnv(envPqMlkemEnabled); !ok || got != "false" {
+		t.Errorf("%s = %q (set %v) after off, want the daemon's false", envPqMlkemEnabled, got, ok)
 	}
 }

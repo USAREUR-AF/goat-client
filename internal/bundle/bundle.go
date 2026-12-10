@@ -166,6 +166,13 @@ type InnerMeshSetup struct {
 	// PqMlkemStrict is pq_mlkem_strict: peer traffic waits until the
 	// derived key is in place. Stamped only with PqMlkemEnabled.
 	PqMlkemStrict bool `cbor:"pq_mlkem_strict,omitempty"`
+
+	// RosenpassEnabled and RosenpassPermissive are goatcore's retired
+	// Rosenpass settings (superseded by ML-KEM, ADR 1303). goat-client does
+	// not act on them; they are decoded only because Verify re-encodes the
+	// decoded struct, so a bundle that still carries them keeps its signature.
+	RosenpassEnabled    bool `cbor:"rosenpass_enabled,omitempty"`
+	RosenpassPermissive bool `cbor:"rosenpass_permissive,omitempty"`
 }
 
 // HasInnerMesh reports whether the bundle carries enough information
