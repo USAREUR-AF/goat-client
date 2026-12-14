@@ -30,24 +30,11 @@ The bundle is single-use-by-policy but technically reusable until `not-after`; r
 
 ## 2. End-user installs goat-client
 
-Pick the package from the [releases page](https://github.com/USAREUR-AF/goat-client/releases). The full install + cosign-verify recipes live in the [README](../README.md#install). Short form:
-
-```bash
-# Linux (Debian / Ubuntu)
-sudo dpkg -i goat-client_${VERSION}_amd64.deb
-
-# Linux (Fedora / RHEL)
-sudo dnf install ./goat-client-${VERSION}-1.x86_64.rpm
-
-# macOS
-hdiutil attach goat-client-${VERSION}-arm64.dmg && \
-  sudo installer -pkg "/Volumes/goat-client/goat-client.pkg" -target /
-
-# Windows (PowerShell, elevated)
-msiexec /i goat-client-$env:VERSION-amd64.msi /qn
-```
-
-The daemon (`goat-clientd`) auto-starts as a system service on all three platforms and idles waiting for a bundle.
+Obtain a package that trusts your operator's enrollment keys.
+Follow the [desktop install instructions](../README.md#install) and check
+the daemon for your operating system. A default build of the public
+checkout has no enrollment signing keys.
+Continue when `goat-clientd` is running and ready for the bundle.
 
 ## 3. End-user imports the bundle
 
@@ -144,4 +131,4 @@ If the tunnel handshakes but ping fails, the most likely culprit is DNS resoluti
 - [`cli.md`](cli.md) — drive + inspect the daemon from a shell (`goat-client status / connect / disconnect / getmode / setmode`); the load-bearing path for headless boxes and ops scripts.
 - [`troubleshooting.md`](troubleshooting.md) — when something doesn't come up.
 - [`qr-bundle.md`](qr-bundle.md) — QR-encoded bundles for air-gapped or mobile delivery.
-- [README → Verifying release artifacts](../README.md#verifying-release-artifacts) — confirm your install came from a signed release before running the daemon as root.
+- [README → Verifying release artifacts](../README.md#verifying-release-artifacts) — verify the signature on a published desktop archive.

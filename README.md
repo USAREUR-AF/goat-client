@@ -23,49 +23,30 @@ Three operating modes on every platform: `wg-cp0-only` (the outer tunnel alone),
 
 ## Install
 
-Pick the package for your OS from the [releases page](https://github.com/USAREUR-AF/goat-client/releases). Set `VERSION` to the release you want; the examples use the shell variable. All assets are cosign-signed; see [Verifying release artifacts](#verifying-release-artifacts) below.
+This repository has no published desktop release yet. For enrollment, get a
+package from your operator that trusts your deployment's signing keys. A
+plain build of this public checkout cannot accept a signed enrollment bundle.
 
-### Debian / Ubuntu (.deb)
+To try the build without enrolling a device, follow [Build from source](#build-from-source).
+For future downloads, check the [releases page](https://github.com/USAREUR-AF/goat-client/releases)
+and [verify the archive](#verifying-release-artifacts) before using it.
 
-```bash
-curl -fL -o goat-client.deb \
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}/goat-client_${VERSION}_amd64.deb
-sudo dpkg -i goat-client.deb
-sudo systemctl status goat-clientd        # daemon auto-starts
-```
+### Install a desktop package
 
-### Fedora / RHEL (.rpm)
+Use a package built for your platform and deployment. Confirm its origin with
+your operator before installation. A desktop archive contains the daemon
+and GUI. Extracting it does not register a system service.
+Replace the Linux filenames below with the actual package paths.
 
-```bash
-curl -fL -o goat-client.rpm \
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}/goat-client-${VERSION}-1.x86_64.rpm
-sudo dnf install ./goat-client.rpm
-sudo systemctl status goat-clientd        # daemon auto-starts
-```
+| Platform | Install the approved package | Check the service |
+|---|---|---|
+| Debian or Ubuntu | `sudo apt install ./goat-client.deb` | `systemctl is-active goat-clientd` |
+| Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | `systemctl is-active goat-clientd` |
+| macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` |
+| Windows | Run the signed `.msi` installer as an administrator. | `Get-Service goat-clientd` in PowerShell |
 
-### macOS (.dmg)
-
-```bash
-curl -fL -o goat-client.dmg \
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}/goat-client-${VERSION}-arm64.dmg
-hdiutil attach goat-client.dmg
-sudo installer -pkg "/Volumes/goat-client/goat-client.pkg" -target /
-hdiutil detach "/Volumes/goat-client"
-sudo launchctl print system/io.dlf-dds.goat-clientd | head   # daemon auto-starts  (oss-allow: existing app identifier)
-```
-
-Engineering builds ship unsigned. If Gatekeeper refuses to launch the GUI, clear the quarantine attribute first: `xattr -d com.apple.quarantine /Applications/goat-client.app`.
-
-### Windows (.msi)
-
-```powershell
-Invoke-WebRequest -OutFile goat-client.msi `
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v$env:VERSION/goat-client-$env:VERSION-amd64.msi
-msiexec /i goat-client.msi /qn
-Get-Service goat-clientd                  # daemon auto-starts
-```
-
-Engineering builds ship without an Authenticode signature; SmartScreen will warn on first launch.
+If the operating system rejects the package, stop and contact the
+distributor. Confirm the daemon is running before you import a bundle.
 
 ## First run
 
@@ -106,38 +87,32 @@ Full subcommand reference, output fields, exit codes, and `--daemon-addr` overri
 
 ## Verifying release artifacts
 
-Every release archive is cosign-signed (keyless / OIDC, GitHub Actions identity). Verify before installing:
+Use this example only after the [release workflow](.github/workflows/release.yml)
+has published the Linux amd64 archive, checksums and both Cosign bundles.
+Set `RELEASE_TAG` to the exact `goat-client-v…` tag on the release page.
+Use the GitHub CLI and Cosign with bundle support in an empty directory.
 
 ```bash
-# Fetch the artifact, the signature, and the certificate.
-ASSET=goat-client_${VERSION}_amd64.deb
-BASE=https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}
-curl -fLO "$BASE/$ASSET"
-curl -fLO "$BASE/$ASSET.sig"
-curl -fLO "$BASE/$ASSET.pem"
-
-# Verify (cosign 2.x).
-cosign verify-blob \
-  --certificate "$ASSET.pem" \
-  --signature   "$ASSET.sig" \
-  --certificate-identity-regexp 'https://github\.com/USAREUR-AF/goat-client/\.github/workflows/release\.yml@refs/tags/goat-client-v.*' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  "$ASSET"
+(
+  set -e
+  repo=USAREUR-AF/goat-client
+  tag=${RELEASE_TAG:?Set RELEASE_TAG to a published tag}
+  archive=goat-client-linux-amd64.tar.gz
+  for asset in "$archive" SHA256SUMS; do
+    gh release download "$tag" --repo "$repo" \
+      --pattern "$asset" --pattern "$asset.cosign-bundle"
+    cosign verify-blob \
+      --bundle "$asset.cosign-bundle" \
+      --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$tag" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      "$asset"
+  done
+)
 ```
 
-The aggregate `SHA256SUMS` file (also signed) lets you verify all six desktop archives in one shot:
-
-```bash
-curl -fLO "$BASE/SHA256SUMS"
-curl -fLO "$BASE/SHA256SUMS.sig"
-curl -fLO "$BASE/SHA256SUMS.pem"
-cosign verify-blob \
-  --certificate SHA256SUMS.pem --signature SHA256SUMS.sig \
-  --certificate-identity-regexp 'https://github\.com/USAREUR-AF/goat-client/\.github/workflows/release\.yml@refs/tags/goat-client-v.*' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  SHA256SUMS
-sha256sum -c SHA256SUMS    # verifies whichever archives are present locally
-```
+Continue only if Cosign reports `Verified OK` for **both** files. On Linux,
+run `sha256sum --check --ignore-missing SHA256SUMS` in the same directory.
+Confirm the line for your archive ends in `OK` before extracting it.
 
 ## License
 
@@ -145,13 +120,31 @@ Apache 2.0 (see [LICENSE](LICENSE)). Forked from netbird's BSD-3-Clause-licensed
 
 ## Build from source
 
+Start at the repository root with Go 1.26.0 or later (see [go.mod](go.mod)).
+For a native Linux amd64 desktop build, use a C compiler, `pkg-config` and
+the [graphics development packages](.github/workflows/release.yml) for Fyne.
+On Ubuntu these include `libgl1-mesa-dev`, `xorg-dev`, `libxkbcommon-dev`,
+`libwayland-dev` and `libxxf86vm-dev`.
+
 ```bash
-go build ./...    # daemon + GUI, all six platforms compile clean
+mkdir -p dist/linux_amd64
+CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 ```
 
-A public build trusts the system roots only and pins no enrollment-bundle signing key. A deployment that uses a private CA adds its root certificate to [`internal/ipc/grpc/trust/`](internal/ipc/grpc/trust/README.md) and its bundle-signing public keys to [`internal/trustanchor/anchors.yaml`](internal/trustanchor/anchors.yaml) (then `go generate ./internal/trustanchor`) before building.
+Check that `dist/linux_amd64/` contains both `goat-clientd` and `goat-client`.
+With nFPM 2.46 and `envsubst` installed, build a local test package.
+The version below labels the local build.
 
-Cross-compile to any of the six desktop targets via `GOOS` / `GOARCH` — see [.github/workflows/release.yml](.github/workflows/release.yml) for the canonical flag set (`-trimpath -buildvcs=false`). The release matrix runs on per-OS native runners with `CGO_ENABLED=1` so the Fyne GUI links against each platform's native graphics deps; a daemon-only build works with `CGO_ENABLED=0`.
+```bash
+GOARCH=amd64 VERSION=0.0.1 packaging/build-linux-pkg.sh deb
+```
+
+Look for the `.deb` under `dist/`. See [desktop packaging](packaging/README.md)
+for RPM, macOS, Windows and headless builds. The GUI needs CGO and the
+target platform's native graphics toolchain.
+
+A public build trusts the system roots only and pins no enrollment-bundle signing key. A deployment that uses a private CA adds its root certificate to [`internal/ipc/grpc/trust/`](internal/ipc/grpc/trust/README.md) and its bundle-signing public keys to [`internal/trustanchor/anchors.yaml`](internal/trustanchor/anchors.yaml) (then `go generate ./internal/trustanchor`) before building.
 
 ### iOS
 

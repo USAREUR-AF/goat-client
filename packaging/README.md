@@ -53,12 +53,14 @@ modes at runtime without reinstalling via `goat-client setmode <mode>`.
 
 ### deb / rpm — `nfpm` (linux)
 
+Start in the repository root on Linux amd64. Install nFPM, `envsubst`
+and the [desktop build prerequisites](../README.md#build-from-source).
+The desktop GUI requires CGO.
+
 ```sh
-# Build the daemon + GUI for the target arch first.
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client  ./cmd/goat-client
+mkdir -p dist/linux_amd64 dist/linux_amd64-headless
+CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 
 # For the headless package, build the daemon a second time with the
 # headless build tag and drop into dist/linux_${GOARCH}-headless/.
@@ -106,7 +108,8 @@ launch it without `xattr -d com.apple.quarantine` first.
 
 ```powershell
 # Build the daemon + GUI on a Windows runner.
-$env:CGO_ENABLED=0
+# Use the Windows C compiler from the native release build.
+$env:CGO_ENABLED=1
 $env:GOOS='windows'; $env:GOARCH='amd64'
 go build -trimpath -buildvcs=false -o dist\windows_amd64\goat-clientd.exe .\cmd\goat-clientd
 go build -trimpath -buildvcs=false -o dist\windows_amd64\goat-client.exe  .\cmd\goat-client
