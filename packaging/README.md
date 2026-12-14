@@ -55,12 +55,14 @@ modes at runtime without reinstalling via `goat-client setmode <mode>`.
 
 Start in the repository root on Linux amd64. Install nFPM, `envsubst`
 and the [desktop build prerequisites](../README.md#build-from-source).
-The desktop GUI requires CGO.
+The desktop GUI requires CGO. Before deploying a package, check the
+[desktop service flags](../README.md#build-from-source) and configure
+[enrollment trust](../README.md#desktop-enrollment-trust).
 
 ```sh
 mkdir -p dist/linux_amd64 dist/linux_amd64-headless
-CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
-CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 
 # For the headless package, build the daemon a second time with the
 # headless build tag and drop into dist/linux_${GOARCH}-headless/.

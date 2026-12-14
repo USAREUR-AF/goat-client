@@ -30,10 +30,10 @@ The bundle is single-use-by-policy but technically reusable until `not-after`; r
 
 ## 2. End-user installs goat-client
 
-Obtain a package that trusts your operator's enrollment keys.
+Get the package from your operator. Confirm that the operator has installed
+the [desktop trust file](../README.md#desktop-enrollment-trust).
 Follow the [desktop install instructions](../README.md#install) and check
-the daemon for your operating system. A default build of the public
-checkout has no enrollment signing keys.
+the daemon for your operating system.
 Continue when `goat-clientd` is running and ready for the bundle.
 
 ## 3. End-user imports the bundle

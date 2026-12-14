@@ -23,13 +23,29 @@ Three operating modes on every platform: `wg-cp0-only` (the outer tunnel alone),
 
 ## Install
 
-This repository has no published desktop release yet. For enrollment, get a
-package from your operator that trusts your deployment's signing keys. A
-plain build of this public checkout cannot accept a signed enrollment bundle.
+This repository has no published desktop release yet. Get a package from your operator. A
+plain build of this public checkout cannot accept a signed enrollment bundle
+until the operator installs the [enrollment trust file](#desktop-enrollment-trust).
 
 To try the build without enrolling a device, follow [Build from source](#build-from-source).
 For future downloads, check the [releases page](https://github.com/USAREUR-AF/goat-client/releases)
 and [verify the archive](#verifying-release-artifacts) before using it.
+
+### Desktop enrollment trust
+
+Before starting `goat-clientd`, verify the offline CA's public key with
+your operator through a separate trusted channel. Install the ECDSA P-256
+public key or certificate in [PEM format](internal/bundle/trust.go) as
+`trust-roots.pem`. Keep the private key offline.
+
+Give the service account read access. Allow only administrators to change
+the file or its parent directory.
+
+Set `--trust-roots` in the service's startup arguments to the file's absolute
+path, for example `--trust-roots=/etc/goat-client/trust-roots.pem` on Linux.
+Without that flag, the daemon looks in the service account's
+[configuration directory](internal/daemon/paths.go). It exits if it cannot
+load the file. Restart the service after replacing the file.
 
 ### Install a desktop package
 
@@ -128,8 +144,8 @@ On Ubuntu these include `libgl1-mesa-dev`, `xorg-dev`, `libxkbcommon-dev`,
 
 ```bash
 mkdir -p dist/linux_amd64
-CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
-CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 ```
 
 Check that `dist/linux_amd64/` contains both `goat-clientd` and `goat-client`.
@@ -144,7 +160,21 @@ Look for the `.deb` under `dist/`. See [desktop packaging](packaging/README.md)
 for RPM, macOS, Windows and headless builds. The GUI needs CGO and the
 target platform's native graphics toolchain.
 
-A public build trusts the system roots only and pins no enrollment-bundle signing key. A deployment that uses a private CA adds its root certificate to [`internal/ipc/grpc/trust/`](internal/ipc/grpc/trust/README.md) and its bundle-signing public keys to [`internal/trustanchor/anchors.yaml`](internal/trustanchor/anchors.yaml) (then `go generate ./internal/trustanchor`) before building.
+The desktop [DEB](packaging/deb/systemd/goat-clientd.service) and
+[RPM](packaging/rpm/systemd/goat-clientd.service) service files pass
+`--bundle-dir`, `--ipc-socket` and `--log-file`. The current
+[daemon](cmd/goat-clientd/main.go) rejects these flags. Use the local
+packages to check their contents. Deployments need a compatible service
+configuration and the [desktop trust file](#desktop-enrollment-trust).
+
+For server TLS, a public build uses the system roots. If your servers use
+a private CA, add its root certificate to
+[`internal/ipc/grpc/trust/`](internal/ipc/grpc/trust/README.md) before building.
+
+For mobile enrollment, add the bundle-signing public keys to
+[`anchors.yaml`](internal/trustanchor/anchors.yaml) and run
+`go generate ./internal/trustanchor` before building. This embeds the public
+keys in the mobile build. The desktop daemon still needs its PEM file.
 
 ### iOS
 
