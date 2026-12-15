@@ -118,11 +118,16 @@ the daemon loads the active profile.
    check for a recent handshake. Stop if the import fails or the details
    differ from what the operator issued.
 
-On a headless installation, ask the operator to use a compatible client
-connected to the running daemon. Confirm the active profile, disconnect,
-send the replacement through the local `ImportBundle` method, verify the
-reply and reconnect. If no such client is available, contact the distributor.
-Keep the existing profiles intact.
+On headless Linux, have the operator run a compatible local client as
+the daemon's service account (`goat-client` in the packaged units).
+Use the running daemon's configured socket. The headless DEB sets
+`/run/goat-client/ipc.sock`. Check the replacement unit for the RPM.
+The packaged daemon checks the client's user ID for changes, including
+`ImportBundle`. Access to the socket alone is insufficient.
+
+Confirm the active profile, disconnect, send the replacement through
+`ImportBundle`, verify the reply and reconnect. If no compatible client
+is available, contact the distributor. Keep the existing profiles intact.
 
 ## 4. Verify the tunnel is up
 
