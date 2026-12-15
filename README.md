@@ -106,7 +106,13 @@ Full subcommand reference, output fields, exit codes, and `--daemon-addr` overri
 Use this example only after the [release workflow](.github/workflows/release.yml)
 has published the Linux amd64 archive, checksums and both Cosign bundles.
 Set `RELEASE_TAG` to the exact `goat-client-v…` tag on the release page.
-Use the GitHub CLI and Cosign with bundle support in an empty directory.
+Use GitHub CLI and Cosign in an empty directory. If GitHub CLI requires
+a login, check it with `gh auth status --hostname github.com`.
+
+Run `cosign version` before you verify these legacy bundles. Use Cosign
+2.6.5 or later in the 2.x series, or 3.1.3 or later in the 3.x series.
+[Older versions](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
+can skip the certificate identity and issuer checks.
 
 ```bash
 (
