@@ -53,12 +53,25 @@ modes at runtime without reinstalling via `goat-client setmode <mode>`.
 
 ### deb / rpm — `nfpm` (linux)
 
+Start in the repository root on Linux amd64. Install nFPM, `envsubst`
+and the [desktop build prerequisites](../README.md#build-from-source).
+The desktop GUI requires CGO. For desktop DEB installations, check that
+the target system provides `libGL.so.1` for the GLX backend. On Debian
+and Ubuntu, `libgl1` provides this library. The desktop DEB declares
+only `libc6` as a required dependency, so installation alone does not
+confirm that the GUI can start.
+
+Before deploying a package, check the
+[desktop service flags](../README.md#build-from-source) and configure
+[enrollment trust](../README.md#desktop-enrollment-trust).
+The headless RPM also passes unsupported flags and uses `Type=notify`.
+Install a compatible unit and follow the [headless RPM service checks](../docs/quickstart.md#2-end-user-installs-goat-client)
+before enrollment. The headless DEB uses `Type=simple`.
+
 ```sh
-# Build the daemon + GUI for the target arch first.
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client  ./cmd/goat-client
+mkdir -p dist/linux_amd64 dist/linux_amd64-headless
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 
 # For the headless package, build the daemon a second time with the
 # headless build tag and drop into dist/linux_${GOARCH}-headless/.
@@ -106,7 +119,8 @@ launch it without `xattr -d com.apple.quarantine` first.
 
 ```powershell
 # Build the daemon + GUI on a Windows runner.
-$env:CGO_ENABLED=0
+# Use the Windows C compiler from the native release build.
+$env:CGO_ENABLED=1
 $env:GOOS='windows'; $env:GOARCH='amd64'
 go build -trimpath -buildvcs=false -o dist\windows_amd64\goat-clientd.exe .\cmd\goat-clientd
 go build -trimpath -buildvcs=false -o dist\windows_amd64\goat-client.exe  .\cmd\goat-client
