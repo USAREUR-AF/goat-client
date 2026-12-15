@@ -66,6 +66,12 @@ expects. The replacement needs supported flags and a compatible service
 type, such as `Type=simple`. Confirm the trust file, service account and
 bundle path with the operator.
 
+On macOS, the bundled launchd plist passes `--bundle-dir`, `--ipc-socket`
+and `--log-file`. The daemon rejects these flags. Ask the distributor
+for a package with a compatible launch daemon before installing.
+`launchctl print` shows registration even if startup fails. Check for
+a running process and confirm the client can reach it before enrollment.
+
 On Linux, replace the package filename below with the actual path. Package
 installation can start the bundled unit and still report success if the
 service fails. Complete the Linux steps below the table before enrollment.
@@ -98,6 +104,21 @@ distributor.
 3. If a step fails, stop and contact the distributor. An active service
    alone does not confirm enrollment.
 
+### Desktop connection on Linux and macOS
+
+The standard launcher uses `unix:///var/run/goat-clientd.sock`.
+The service and client must use the same socket. If the approved unit
+sets `--socket=/run/goat-client/ipc.sock`, for example, the matching
+client option is `--daemon-addr=unix:///run/goat-client/ipc.sock`.
+Confirm the address with the distributor before starting the app.
+
+The Unix socket is private to its owner (mode `0600`). A normal desktop
+session under another account cannot use the Linux service running as
+`goat-client`. Use the app only when the distributor supports a session
+under the same account as the daemon. Keep the socket private. If the
+accounts or paths differ, stop and ask the operator to perform enrollment
+through an authorized client or the first-import procedure below.
+
 ## First run
 
 Confirm the service is running. For first enrollment, use one of these
@@ -107,7 +128,10 @@ methods. For a replacement, follow the [profile instructions](docs/quickstart.md
    and click **Apply**. Confirm the import succeeded. Click **Connect**
    if disconnected, then check **Status** for a recent handshake.
 
-2. **Manual drop for an empty profile store.** Check the configured
+2. **Manual drop for an empty profile store.** Have the operator verify
+   the signed bundle and its validity period before copying it. Legacy
+   migration can activate an expired bundle. If in doubt, stop and
+   request a fresh bundle. Check the configured
    bundle path and account permissions in the [manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted).
    A successful import creates an active profile. Copying another file
    to the same path and restarting cannot replace that profile.

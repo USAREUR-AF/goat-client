@@ -64,6 +64,12 @@ If a profile already exists, see [Replace a bundle](#replace-a-bundle).
 
 ### 3a. GUI bundle import (default)
 
+On Linux and macOS, check the [desktop connection](../README.md#desktop-connection-on-linux-and-macos)
+before importing or replacing a bundle. The app needs the daemon's socket
+and account. If the packaged service uses a different account from the
+desktop session, ask the operator to handle the import. Keep the socket
+permissions unchanged.
+
 Open **Bundle** in the desktop app. Drag the file onto the window or
 click **Choose bundle file...**. Check the device, site, validity dates
 and peer key against the operator's information. If they match, click
@@ -73,8 +79,13 @@ and storage. Stop if the import fails. After a successful import, click
 
 ### 3b. Manual drop (headless / scripted)
 
-Use this method only when the profile store is empty. Confirm the daemon's
-configured path and service account first. On startup, a successful
+Use this method only when the profile store is empty. Have the operator
+verify the signed bundle, intended device and validity period before
+copying it. Legacy migration can activate an expired bundle. If the
+operator cannot confirm that the bundle is current, stop and request
+a fresh bundle.
+
+Confirm the daemon's configured path and service account first. On startup, a successful
 migration creates and activates the `default` profile and leaves the
 original file in place. The daemon skips migration if any profile exists.
 
@@ -108,7 +119,7 @@ Copying a new file over `bundle.cbor` and restarting leaves the old
 profile in use. The one-shot `--import-bundle` command also runs before
 the daemon loads the active profile.
 
-1. In the desktop app, open **Profiles**. Confirm the intended profile
+1. On Linux and macOS, check the account and socket in section 3a. In the desktop app, open **Profiles**. Confirm the intended profile
    is active. If necessary, select it and click **Switch to selected**.
    Confirm the active marker before continuing.
 2. Disconnect the tunnel. Open **Bundle** and choose the replacement.
