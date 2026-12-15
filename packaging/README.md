@@ -58,6 +58,9 @@ and the [desktop build prerequisites](../README.md#build-from-source).
 The desktop GUI requires CGO. Before deploying a package, check the
 [desktop service flags](../README.md#build-from-source) and configure
 [enrollment trust](../README.md#desktop-enrollment-trust).
+The headless RPM also passes unsupported flags and uses `Type=notify`.
+Install a compatible unit and follow the [headless RPM service checks](../docs/quickstart.md#2-end-user-installs-goat-client)
+before enrollment. The headless DEB uses `Type=simple`.
 
 ```sh
 mkdir -p dist/linux_amd64 dist/linux_amd64-headless

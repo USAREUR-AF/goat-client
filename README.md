@@ -62,27 +62,55 @@ and GUI. Extracting it does not register a system service.
 Before installing on Linux, get a compatible desktop service unit from
 the distributor. The bundled DEB and RPM units pass unsupported flags and
 use `Type=notify`. The daemon never sends the `READY=1` signal that systemd
-expects. The unit needs supported flags and a compatible service type,
-such as `Type=simple`. Package installation can succeed even if startup
-fails. Replace the Linux filenames below with the actual package paths.
+expects. The replacement needs supported flags and a compatible service
+type, such as `Type=simple`. Confirm the trust file, service account and
+bundle path with the operator.
 
-| Platform | Install the approved package | Check the service |
+On Linux, replace the package filename below with the actual path. Package
+installation can start the bundled unit and still report success if the
+service fails. Complete the Linux steps below the table before enrollment.
+
+| Platform | Install the approved package | After installation |
 |---|---|---|
-| Debian or Ubuntu | `sudo apt install ./goat-client.deb` | `systemctl is-active goat-clientd` |
-| Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | `systemctl is-active goat-clientd` |
+| Debian or Ubuntu | `sudo apt install ./goat-client.deb` | Complete the Linux steps below. |
+| Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | Complete the Linux steps below. |
 | macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` |
 | Windows | Run the signed `.msi` installer as an administrator. | `Get-Service goat-clientd` in PowerShell |
 
 If the operating system rejects the package, stop and contact the
-distributor. Confirm the daemon is running before you import a bundle.
+distributor.
+
+**Linux desktop after installation**
+
+1. Have the administrator install the approved replacement as
+   `/etc/systemd/system/goat-clientd.service`. Preserve any local settings
+   and check the file and any local overrides with
+   `systemctl cat goat-clientd`. Stop if they conflict with the approved
+   settings.
+2. Reload systemd, restart the service and check it in order.
+
+   ```bash
+   sudo systemctl daemon-reload &&
+   sudo systemctl restart goat-clientd &&
+   systemctl is-active goat-clientd
+   ```
+
+3. If a step fails, stop and contact the distributor. An active service
+   alone does not confirm enrollment.
 
 ## First run
 
-After install, the daemon (`goat-clientd`) is running but inactive — it has no bundle. Two ways to give it one:
+Confirm the service is running. For first enrollment, use one of these
+methods. For a replacement, follow the [profile instructions](docs/quickstart.md#replace-a-bundle).
 
-1. **GUI bundle import (recommended).** Launch the goat-client app from your application menu / Start Menu / `/Applications`. The window opens to a bundle-import dialog; drag-drop the `bundle.cbor` your operator gave you, or use the file picker. The dialog renders the issued-to / site / expires / peer pubkey / endpoints from the parsed CBOR; click **Apply** to hand it to the daemon. The system tray icon turns amber while the tunnel comes up, then green once handshake completes.
+1. **Desktop app.** Open **Bundle**, choose the file, check its details
+   and click **Apply**. Confirm the import succeeded. Click **Connect**
+   if disconnected, then check **Status** for a recent handshake.
 
-2. **Manual drop.** Place `bundle.cbor` at the platform-specific bundle directory and restart the daemon:
+2. **Manual drop for an empty profile store.** Check the configured
+   bundle path and account permissions in the [manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted).
+   A successful import creates an active profile. Copying another file
+   to the same path and restarting cannot replace that profile.
 
    | Platform | Bundle path                                              | Restart command                                              |
    |----------|----------------------------------------------------------|--------------------------------------------------------------|
@@ -107,10 +135,21 @@ goat-client setmode <wg-cp0-only|netbird-only|combined>   # switch mode at runti
 
 The Linux headless packages install only `goat-clientd`. Follow the
 [manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted)
-for the service account, bundle path and restart command. For a one-shot
-import, run `goat-clientd --import-bundle` with the bundle filename and
-the same trust and storage settings as the service. The `goat-client status`
-command requires the separate client binary.
+for first enrollment. The `goat-client status` command requires the
+separate client binary.
+
+**One-shot import is for an empty profile store only.** The daemon processes
+`--import-bundle` before loading the active profile. For a replacement,
+follow the [profile instructions](docs/quickstart.md#replace-a-bundle).
+
+For a one-shot first import, stop the service. Run
+`goat-clientd --import-bundle` with the bundle filename as the service
+account (`goat-client` in the Linux packages). Use the service's trust
+and storage settings. Give that account read access to the input file
+and write access to its profile directory. Running as root can leave
+the service unable to read the private profile file (mode `0600`).
+After a successful import, start the service and verify the connection.
+Import can succeed even if the initial connection fails.
 
 Full subcommand reference, output fields, exit codes, and `--daemon-addr` override: **[docs/cli.md](docs/cli.md)**.
 

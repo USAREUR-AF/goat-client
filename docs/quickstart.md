@@ -34,6 +34,19 @@ Get the package from your operator. Confirm the [trust file and startup
 arguments](../README.md#desktop-enrollment-trust) before you import a bundle.
 For desktop packages, follow the [install instructions](../README.md#install).
 
+For the headless RPM, the bundled unit passes unsupported flags and
+uses `Type=notify`. Before checking the service, have the administrator
+install a compatible unit from the distributor as
+`/etc/systemd/system/goat-clientd-headless.service`. Preserve local
+settings. Check the unit and overrides against the approved configuration,
+then run the following commands.
+
+```bash
+sudo systemctl daemon-reload &&
+sudo systemctl restart goat-clientd-headless &&
+systemctl is-active goat-clientd-headless
+```
+
 On Linux, check the unit for the package you installed.
 
 | Package | Check the service |
@@ -41,36 +54,29 @@ On Linux, check the unit for the package you installed.
 | Desktop DEB or RPM | `systemctl is-active goat-clientd` |
 | Headless DEB or RPM | `systemctl is-active goat-clientd-headless` |
 
-The headless RPM unit has the same unsupported flags and `Type=notify`
-setting as the desktop units. Get a compatible unit from your distributor.
-The headless DEB uses `Type=simple`. Continue only after the service starts
-and the operator confirms the trust file and bundle path.
+The headless DEB uses `Type=simple`. For every package, stop if startup
+fails or the operator cannot confirm the trust file and bundle path.
 
 ## 3. End-user imports the bundle
 
-Two paths — pick whichever your end-user prefers.
+For first enrollment, use the desktop app or the manual steps below.
+If a profile already exists, see [Replace a bundle](#replace-a-bundle).
 
 ### 3a. GUI bundle import (default)
 
-Launch the goat-client app from your application menu / Start Menu / `/Applications`. The window opens to the bundle-import dialog. Either:
-
-- **Drag and drop** `alice-bundle.cbor` onto the dialog, or
-- Click **Choose file…** and navigate to it, or
-- **Double-click `alice-bundle.cbor`** in your file manager — on platforms where the package registers the `.cbor` MIME type, this opens the GUI and pre-fills the dialog.
-
-The dialog parses the CBOR locally (no network) and renders:
-
-- Issued to (e.g. `alice@example.com`)
-- Site (e.g. `site-prod-1`)
-- Not before / not after (validity window)
-- Peer pubkey (Curve25519, base64)
-- Endpoint list (`host:port` per endpoint)
-
-Click **Apply**. The GUI hands the parsed bundle to the daemon over local IPC; the daemon verifies the ECDSA P-256 signature against the pinned offline-CA root, persists the bundle to the platform-specific bundle directory (mode 0600), and brings up the wg-cp0 tunnel. The system tray icon goes amber → green when handshake completes.
+Open **Bundle** in the desktop app. Drag the file onto the window or
+click **Choose bundle file...**. Check the device, site, validity dates
+and peer key against the operator's information. If they match, click
+**Apply**. The app sends the bundle to the running daemon for verification
+and storage. Stop if the import fails. After a successful import, click
+**Connect** if disconnected and check **Status** for a recent handshake.
 
 ### 3b. Manual drop (headless / scripted)
 
-If there's no GUI on the box, drop the bundle at the platform path and restart the daemon. The daemon reads it on startup, verifies, and brings up the tunnel.
+Use this method only when the profile store is empty. Confirm the daemon's
+configured path and service account first. On startup, a successful
+migration creates and activates the `default` profile and leaves the
+original file in place. The daemon skips migration if any profile exists.
 
 | Platform | Bundle path                                              | Restart command                                              |
 |----------|----------------------------------------------------------|--------------------------------------------------------------|
@@ -95,6 +101,28 @@ Ctrl-C to stop following the log.
 |---|---|
 | Desktop | `sudo systemctl restart goat-clientd && sudo journalctl -u goat-clientd -f` |
 | Headless | `sudo systemctl restart goat-clientd-headless && sudo journalctl -u goat-clientd-headless -f` |
+
+### Replace a bundle
+
+Copying a new file over `bundle.cbor` and restarting leaves the old
+profile in use. The one-shot `--import-bundle` command also runs before
+the daemon loads the active profile.
+
+1. In the desktop app, open **Profiles**. Confirm the intended profile
+   is active. If necessary, select it and click **Switch to selected**.
+   Confirm the active marker before continuing.
+2. Disconnect the tunnel. Open **Bundle** and choose the replacement.
+   Verify its details and click **Apply**. The running daemon replaces
+   the active profile's bundle after validation.
+3. Check the site and expiration date after the import. Reconnect and
+   check for a recent handshake. Stop if the import fails or the details
+   differ from what the operator issued.
+
+On a headless installation, ask the operator to use a compatible client
+connected to the running daemon. Confirm the active profile, disconnect,
+send the replacement through the local `ImportBundle` method, verify the
+reply and reconnect. If no such client is available, contact the distributor.
+Keep the existing profiles intact.
 
 ## 4. Verify the tunnel is up
 
