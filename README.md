@@ -41,18 +41,30 @@ public key or certificate in [PEM format](internal/bundle/trust.go) as
 Give the service account read access. Allow only administrators to change
 the file or its parent directory.
 
-Set `--trust-roots` in the service's startup arguments to the file's absolute
-path, for example `--trust-roots=/etc/goat-client/trust-roots.pem` on Linux.
-Without that flag, the daemon looks in the service account's
-[configuration directory](internal/daemon/paths.go). It exits if it cannot
-load the file. Restart the service after replacing the file.
+Before enrollment, check the service's actual startup command with the
+distributor. Pass the verified file's absolute path to `goat-clientd`, for
+example `--trust-roots=/etc/goat-client/trust-roots.pem` on Linux. Put the
+flag before any positional argument. The [Windows installer](packaging/msi/goat-client.wxs)
+puts `run` first. The daemon ignores flags after `run`, so appending
+`--trust-roots` there leaves the default in effect.
+
+Without a parsed flag, the daemon reads `trust-roots.pem` from the service
+account's [configuration directory](internal/daemon/paths.go). It exits if
+it cannot load the file. A running service can still be using a different
+file. Confirm that the effective path points to the file you verified.
+Restart the service after replacing the file.
 
 ### Install a desktop package
 
 Use a package built for your platform and deployment. Confirm its origin with
 your operator before installation. A desktop archive contains the daemon
 and GUI. Extracting it does not register a system service.
-Replace the Linux filenames below with the actual package paths.
+Before installing on Linux, get a compatible desktop service unit from
+the distributor. The bundled DEB and RPM units pass unsupported flags and
+use `Type=notify`. The daemon never sends the `READY=1` signal that systemd
+expects. The unit needs supported flags and a compatible service type,
+such as `Type=simple`. Package installation can succeed even if startup
+fails. Replace the Linux filenames below with the actual package paths.
 
 | Platform | Install the approved package | Check the service |
 |---|---|---|
@@ -74,7 +86,8 @@ After install, the daemon (`goat-clientd`) is running but inactive — it has no
 
    | Platform | Bundle path                                              | Restart command                                              |
    |----------|----------------------------------------------------------|--------------------------------------------------------------|
-   | Linux    | `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+   | Linux desktop| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+   | Linux headless| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd-headless`                        |
    | macOS    | `/Library/Application Support/goat-client/bundle.cbor`   | `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` | <!-- oss-allow: existing app identifier -->
    | Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | `Restart-Service goat-clientd`                               |
 
@@ -92,12 +105,12 @@ goat-client getmode       # print the active v0.2 mode
 goat-client setmode <wg-cp0-only|netbird-only|combined>   # switch mode at runtime
 ```
 
-On a headless box, import the bundle with the daemon's one-shot mode, then drive it from the shell:
-
-```bash
-sudo goat-clientd --import-bundle alice-bundle.cbor   # validate + persist, then exit
-goat-client status                                    # inspect; daemon auto-connects on (re)start
-```
+The Linux headless packages install only `goat-clientd`. Follow the
+[manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted)
+for the service account, bundle path and restart command. For a one-shot
+import, run `goat-clientd --import-bundle` with the bundle filename and
+the same trust and storage settings as the service. The `goat-client status`
+command requires the separate client binary.
 
 Full subcommand reference, output fields, exit codes, and `--daemon-addr` override: **[docs/cli.md](docs/cli.md)**.
 

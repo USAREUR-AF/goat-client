@@ -30,11 +30,21 @@ The bundle is single-use-by-policy but technically reusable until `not-after`; r
 
 ## 2. End-user installs goat-client
 
-Get the package from your operator. Confirm that the operator has installed
-the [desktop trust file](../README.md#desktop-enrollment-trust).
-Follow the [desktop install instructions](../README.md#install) and check
-the daemon for your operating system.
-Continue when `goat-clientd` is running and ready for the bundle.
+Get the package from your operator. Confirm the [trust file and startup
+arguments](../README.md#desktop-enrollment-trust) before you import a bundle.
+For desktop packages, follow the [install instructions](../README.md#install).
+
+On Linux, check the unit for the package you installed.
+
+| Package | Check the service |
+|---|---|
+| Desktop DEB or RPM | `systemctl is-active goat-clientd` |
+| Headless DEB or RPM | `systemctl is-active goat-clientd-headless` |
+
+The headless RPM unit has the same unsupported flags and `Type=notify`
+setting as the desktop units. Get a compatible unit from your distributor.
+The headless DEB uses `Type=simple`. Continue only after the service starts
+and the operator confirms the trust file and bundle path.
 
 ## 3. End-user imports the bundle
 
@@ -64,16 +74,27 @@ If there's no GUI on the box, drop the bundle at the platform path and restart t
 
 | Platform | Bundle path                                              | Restart command                                              |
 |----------|----------------------------------------------------------|--------------------------------------------------------------|
-| Linux    | `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+| Linux desktop| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+| Linux headless| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd-headless`                        |
 | macOS    | `/Library/Application Support/goat-client/bundle.cbor`   | `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` | <!-- oss-allow: existing app identifier -->
 | Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | `Restart-Service goat-clientd`                               |
 
+For Linux, first confirm the unit runs as `goat-client` and uses
+`--bundle=/var/lib/goat-client/bundle.cbor`. If the user or path differs,
+ask the operator for the matching settings. Keep the bundle readable only
+by the service account.
+
 ```bash
-# Linux example
-sudo install -o root -g root -m 0600 alice-bundle.cbor /var/lib/goat-client/bundle.cbor
-sudo systemctl restart goat-clientd
-sudo journalctl -u goat-clientd -f       # watch handshake; Ctrl-C to stop tailing
+sudo install -o goat-client -g goat-client -m 0600 alice-bundle.cbor /var/lib/goat-client/bundle.cbor
 ```
+
+After the copy succeeds, run only the commands for your package. Press
+Ctrl-C to stop following the log.
+
+| Linux package | Restart and follow the log |
+|---|---|
+| Desktop | `sudo systemctl restart goat-clientd && sudo journalctl -u goat-clientd -f` |
+| Headless | `sudo systemctl restart goat-clientd-headless && sudo journalctl -u goat-clientd-headless -f` |
 
 ## 4. Verify the tunnel is up
 
