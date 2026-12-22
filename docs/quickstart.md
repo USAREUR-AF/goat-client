@@ -94,12 +94,15 @@ original file in place. The daemon skips migration if any profile exists.
 | Linux desktop| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
 | Linux headless| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd-headless`                        |
 | macOS    | `/Library/Application Support/goat-client/bundle.cbor`   | `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` | <!-- oss-allow: existing app identifier -->
-| Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | `Restart-Service goat-clientd`                               |
+| Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | Restart the `goat-clientd.exe` process (or the distributor's service wrapper) |
 
 For Linux, first confirm the unit runs as `goat-client` and uses
 `--bundle=/var/lib/goat-client/bundle.cbor`. If the user or path differs,
 ask the operator for the matching settings. Keep the bundle readable only
-by the service account.
+by the service account. On Windows, confirm the service passes
+`--bundle=%ProgramData%\goat-client\bundle.cbor` before any positional
+argument; without a parsed `--bundle` flag, the daemon falls back to
+`%APPDATA%\goat-client\bundle.cbor` under the service account.
 
 ```bash
 sudo install -o goat-client -g goat-client -m 0600 alice-bundle.cbor /var/lib/goat-client/bundle.cbor
@@ -138,10 +141,10 @@ the daemon's service account (`goat-client` in the packaged units).
 Use the running daemon's configured socket. The headless DEB sets
 `/run/goat-client/ipc.sock`. Check the replacement unit for the RPM.
 The packaged daemon checks the client's user ID for changes, including
-`ImportBundle`. Access to the socket alone is insufficient.
+`importBundle`. Access to the socket alone is insufficient.
 
 Confirm the active profile, disconnect, send the replacement through
-`ImportBundle`, verify the reply and reconnect. If no compatible client
+`importBundle`, verify the reply and reconnect. If no compatible client
 is available, contact the distributor. Keep the existing profiles intact.
 
 ## 4. Verify the tunnel is up

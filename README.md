@@ -72,6 +72,14 @@ for a package with a compatible launch daemon before installing.
 `launchctl print` shows registration even if startup fails. Check for
 a running process and confirm the client can reach it before enrollment.
 
+On Windows, the bundled WiX and NSIS installers do not produce a working
+service with the current daemon: `goat-clientd` does not implement the
+Windows Service Control Manager API or `service` subcommands, the WiX
+manifest puts `run` before its flags (so trailing flags are ignored),
+and the named pipe uses owner-only access (`LocalSystem` vs. an
+interactive desktop user). Ask the distributor for a compatible Windows
+package and confirm how the daemon is started before installing.
+
 On Linux, replace the package filename below with the actual path. Package
 installation can start the bundled unit and still report success if the
 service fails. Complete the Linux steps below the table before enrollment.
@@ -81,7 +89,7 @@ service fails. Complete the Linux steps below the table before enrollment.
 | Debian or Ubuntu | `sudo apt install ./goat-client.deb` | Complete the Linux steps below. |
 | Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | Complete the Linux steps below. |
 | macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` and confirm a running `goat-clientd` process |
-| Windows | Run the signed `.msi` installer as an administrator. | `Get-Service goat-clientd` in PowerShell |
+| Windows | Run the distributor's approved installer as an administrator. | Start `goat-clientd.exe` as documented by the distributor (the current daemon has no Windows SCM handler; see [troubleshooting](docs/troubleshooting.md#windows)) and confirm a running `goat-clientd` process |
 
 If the operating system rejects the package, stop and contact the
 distributor.
@@ -114,10 +122,11 @@ Confirm the address with the distributor before starting the app.
 
 The Unix socket is private to its owner (mode `0600`). A normal desktop
 session under another account cannot use the Linux service running as
-`goat-client`. Use the app only when the distributor supports a session
-under the same account as the daemon. Keep the socket private. If the
-accounts or paths differ, stop and ask the operator to perform enrollment
-through an authorized client or the first-import procedure below.
+`goat-client` or the macOS LaunchDaemon running as `root`. Use the app
+only when the distributor supports a session under the same account as
+the daemon. Keep the socket private. If the accounts or paths differ,
+stop and ask the operator to perform enrollment through an authorized
+client or the first-import procedure below.
 
 ## First run
 
@@ -141,9 +150,14 @@ methods. For a replacement, follow the [profile instructions](docs/quickstart.md
    | Linux desktop| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
    | Linux headless| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd-headless`                        |
    | macOS    | `/Library/Application Support/goat-client/bundle.cbor`   | `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` | <!-- oss-allow: existing app identifier -->
-   | Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | `Restart-Service goat-clientd`                               |
+   | Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | Restart the `goat-clientd.exe` process (or the distributor's service wrapper) |
 
-The daemon writes status + handshake details to its log directory (`/var/log/goat-client/` on Linux/macOS, `%ProgramData%\goat-client\logs\` on Windows). See [docs/quickstart.md](docs/quickstart.md) for the operator → end-user end-to-end walk and [docs/troubleshooting.md](docs/troubleshooting.md) when something doesn't come up.
+   On Windows, `%ProgramData%\goat-client\bundle.cbor` applies only when the
+   service passes `--bundle` before any positional argument; otherwise
+   `goat-clientd` falls back to `%APPDATA%\goat-client\bundle.cbor` under
+   the service account.
+
+The daemon writes status and handshake details to stdout/stderr (captured by `journalctl -u goat-clientd` on Linux, redirected by launchd to `/var/log/goat-client/goat-clientd.{stdout,stderr}.log` on macOS, or printed to the elevated console on Windows unless redirected by a service wrapper). See [docs/quickstart.md](docs/quickstart.md) for the operator → end-user end-to-end walk and [docs/troubleshooting.md](docs/troubleshooting.md) when something doesn't come up.
 
 ## CLI (`goat-client`)
 

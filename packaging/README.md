@@ -55,11 +55,12 @@ modes at runtime without reinstalling via `goat-client setmode <mode>`.
 
 Start in the repository root on Linux amd64. Install nFPM, `envsubst`
 and the [desktop build prerequisites](../README.md#build-from-source).
-The desktop GUI requires CGO. For desktop DEB installations, check that
-the target system provides `libGL.so.1` for the GLX backend. On Debian
-and Ubuntu, `libgl1` provides this library. The desktop DEB declares
-only `libc6` as a required dependency, so installation alone does not
-confirm that the GUI can start.
+The desktop GUI requires CGO. For desktop DEB and RPM installations,
+check that the target system provides `libGL.so.1` for the GLX backend
+(`libgl1` on Debian and Ubuntu; `mesa-libGL` or `libglvnd-glx` on Fedora
+and RHEL). The desktop DEB declares only `libc6` and the desktop RPM
+declares only `glibc` and `shadow-utils`, so package installation alone
+does not confirm that the GUI can start.
 
 Before deploying a package, check the
 [desktop service flags](../README.md#build-from-source) and configure
