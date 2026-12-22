@@ -120,8 +120,12 @@ profile in use. The one-shot `--import-bundle` command also runs before
 the daemon loads the active profile.
 
 1. On Linux and macOS, check the account and socket in section 3a. In the desktop app, open **Profiles**. Confirm the intended profile
-   is active. If necessary, select it and click **Switch to selected**.
-   Confirm the active marker before continuing.
+   is active. Before switching to an inactive profile, confirm that its
+   existing bundle is still valid — switching can attempt to connect
+   before you import the replacement. If the existing bundle has expired
+   or you cannot confirm its validity, leave the profile inactive and
+   contact your operator. Otherwise, select the profile, click **Switch
+   to selected**, and confirm the active marker before continuing.
 2. Disconnect the tunnel. Open **Bundle** and choose the replacement.
    Verify its details and click **Apply**. The running daemon replaces
    the active profile's bundle after validation.

@@ -63,8 +63,8 @@ Before installing on Linux, get a compatible desktop service unit from
 the distributor. The bundled DEB and RPM units pass unsupported flags and
 use `Type=notify`. The daemon never sends the `READY=1` signal that systemd
 expects. The replacement needs supported flags and a compatible service
-type, such as `Type=simple`. Confirm the trust file, service account and
-bundle path with the operator.
+type, such as `Type=simple`. Confirm the trust file, service account,
+socket path and bundle path with the operator.
 
 On macOS, the bundled launchd plist passes `--bundle-dir`, `--ipc-socket`
 and `--log-file`. The daemon rejects these flags. Ask the distributor
@@ -80,7 +80,7 @@ service fails. Complete the Linux steps below the table before enrollment.
 |---|---|---|
 | Debian or Ubuntu | `sudo apt install ./goat-client.deb` | Complete the Linux steps below. |
 | Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | Complete the Linux steps below. |
-| macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` |
+| macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` and confirm a running `goat-clientd` process |
 | Windows | Run the signed `.msi` installer as an administrator. | `Get-Service goat-clientd` in PowerShell |
 
 If the operating system rejects the package, stop and contact the
@@ -106,10 +106,10 @@ distributor.
 
 ### Desktop connection on Linux and macOS
 
-The standard launcher uses `unix:///var/run/goat-clientd.sock`.
-The service and client must use the same socket. If the approved unit
-sets `--socket=/run/goat-client/ipc.sock`, for example, the matching
-client option is `--daemon-addr=unix:///run/goat-client/ipc.sock`.
+The packaged desktop launcher starts `goat-client` with no arguments (the GUI has no socket setting), so it dials `unix:///var/run/goat-clientd.sock`.
+Without `--socket`, `goat-clientd` uses a per-user default path (`$XDG_RUNTIME_DIR/goat-clientd.sock`, `~/.goat-client/goat-clientd.sock`, or `/tmp/goat-clientd.sock`) that the packaged launcher cannot reach.
+To use the packaged launcher directly, the replacement unit must pass `--socket=/var/run/goat-clientd.sock` and the service account must be able to create that socket.
+If the approved unit uses another path, such as `--socket=/run/goat-client/ipc.sock`, launch `goat-client` from the command line with `--daemon-addr=unix:///run/goat-client/ipc.sock`.
 Confirm the address with the distributor before starting the app.
 
 The Unix socket is private to its owner (mode `0600`). A normal desktop
