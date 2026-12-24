@@ -4,9 +4,13 @@ Symptoms-first guide for the things that break between install and "tunnel up". 
 
 ## Daemon won't start
 
-The packagers register `goat-clientd` as a system service and it should auto-start at install + at boot. If `systemctl is-active goat-clientd` (or the platform equivalent) reports `failed`, `inactive`, or `unknown`:
+Check the [desktop service prerequisites](../README.md#install-a-desktop-package)
+or the [headless RPM unit](quickstart.md#2-end-user-installs-goat-client)
+before you troubleshoot startup.
 
 ### Linux (systemd)
+
+For headless packages, use `goat-clientd-headless` in both commands.
 
 ```bash
 systemctl status goat-clientd
@@ -134,33 +138,48 @@ These warnings will stop once the signing certs are procured and wired into `rel
 
 ## Resetting state
 
-Last resort. Removes the legacy bundle file and the v0.2 profile store (`profiles/` and `active.json`, stored alongside `bundle.cbor` per [`internal/daemon/daemon.go`](../internal/daemon/daemon.go)), takes the tunnel down, and reverts to a fresh-install state.
+A reset disconnects the tunnel and deletes **all stored profiles**.
+To renew one profile, [replace its bundle](quickstart.md#replace-a-bundle) instead.
 
-```bash
-# Linux (headless unit: goat-clientd-headless)
-sudo systemctl stop goat-clientd
-sudo rm -rf /var/lib/goat-client/bundle.cbor /var/lib/goat-client/active.json /var/lib/goat-client/profiles
-sudo systemctl start goat-clientd
+Confirm the daemon's account and the full path to its bundle file
+(usually `bundle.cbor`). Check the effective `--bundle` argument or the
+[account default](../internal/daemon/paths.go). The [profile store](../internal/daemon/daemon.go)
+uses the same directory. Stop if you cannot confirm the path or if
+another daemon shares it.
 
-# macOS (remove from the --bundle parent directory you configured, or the service account's config dir)
-sudo launchctl bootout system/io.dlf-dds.goat-clientd  # oss-allow: existing app identifier
-sudo rm -rf \
-  "/Library/Application Support/goat-client/bundle.cbor" \
-  "/Library/Application Support/goat-client/active.json" \
-  "/Library/Application Support/goat-client/profiles"
-sudo launchctl bootstrap system /Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist  # oss-allow: existing app identifier
+### Stop the daemon
 
-# Windows (PowerShell, elevated — stop your running goat-clientd.exe process;
-# adjust the directory if you used the default %APPDATA%\goat-client instead of %ProgramData%\goat-client)
-Stop-Process -Name goat-clientd -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force `
-  "$env:ProgramData\goat-client\bundle.cbor", `
-  "$env:ProgramData\goat-client\active.json", `
-  "$env:ProgramData\goat-client\profiles" `
-  -ErrorAction SilentlyContinue
-```
+Use the stop procedure for your installation. Then confirm that no
+`goat-clientd` process still uses the store. If the stop fails or you
+cannot verify the result, **leave all files in place**.
 
-Re-import the bundle from step 3 of the [quickstart](quickstart.md#3-end-user-imports-the-bundle).
+| Installation | Stop and verify |
+|---|---|
+| Linux desktop | `sudo systemctl stop goat-clientd && systemctl show goat-clientd --property=ActiveState --value` must print `inactive`. |
+| Linux headless | `sudo systemctl stop goat-clientd-headless && systemctl show goat-clientd-headless --property=ActiveState --value` must print `inactive`. |
+| macOS LaunchDaemon | Run `sudo launchctl bootout system/io.dlf-dds.goat-clientd`. After it succeeds, confirm in Activity Monitor that `goat-clientd` has exited. | <!-- oss-allow: existing app identifier -->
+| Windows | Stop `goat-clientd.exe` in its elevated console or through the distributor's service wrapper. Confirm in Task Manager that the process has exited. |
+
+### Clear the store and restart
+
+1. After you verify the stop, remove only these items from the confirmed directory, if present.
+   - The bundle file
+   - `active.json`
+   - The `profiles` directory and all its contents
+
+   Keep the parent directory, `trust-roots.pem` and `config.toml` intact.
+2. If any removal fails, leave the daemon stopped and contact your operator.
+3. Restart the same daemon.
+
+   | Installation | Start |
+   |---|---|
+   | Linux desktop | `sudo systemctl start goat-clientd` |
+   | Linux headless | `sudo systemctl start goat-clientd-headless` |
+   | macOS LaunchDaemon | `sudo launchctl bootstrap system /Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist` | <!-- oss-allow: existing app identifier -->
+   | Windows | Restart the elevated process with its original arguments or use the distributor's service wrapper. |
+
+4. Confirm the daemon responds to [a status request](cli.md#status) on its configured socket or named pipe.
+5. [Import a valid bundle](quickstart.md#3-end-user-imports-the-bundle).
 
 ## Filing an issue
 

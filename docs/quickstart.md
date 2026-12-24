@@ -9,24 +9,18 @@ End-to-end walk: operator mints a bundle, end-user installs goat-client and impo
 
 ## 1. Operator mints the bundle
 
-Bundle creation lives in goatcore under [`ops/enrollment/cmd/bundle-create`](https://github.com/USAREUR-AF/goatcore/tree/main/ops/enrollment/cmd/bundle-create). Operator runs (against the offline CA, on a clean operator machine):
+Follow the operator steps in goatcore's [new peer onboarding procedure](https://github.com/USAREUR-AF/goatcore/blob/main/docs/design/wg-cp0-peer-lifecycle.md#a-new-peer-onboarding).
+Use your site's approved signing mode. The example uses a development CA.
+For the current options, run `go run ./cmd/bundle-create --help` from
+[`ops/enrollment`](https://github.com/USAREUR-AF/goatcore/tree/main/ops/enrollment) in the goatcore checkout.
 
-```bash
-cd goatcore   # a clone of github.com/USAREUR-AF/goatcore
-go run ./ops/enrollment/cmd/bundle-create \
-  --ca-key   /path/to/offline-ca/signing.key \
-  --ca-cert  /path/to/offline-ca/ca.pem \
-  --issued-to "alice@example.com" \
-  --site      "site-prod-1" \
-  --not-after "2026-08-10T00:00:00Z" \
-  --endpoint  "203.0.113.42:51820" \
-  --peer-pubkey-out alice.peer.pub \
-  --out alice-bundle.cbor
-```
+Issue one signed bundle per device. The bundle contains the device's
+private key. Deliver it to the intended user through an approved secure
+channel. For an offline device, see [QR delivery](qr-bundle.md).
+The examples below use `alice-bundle.cbor` as the filename.
 
-The CBOR bundle (~1.5 kB) carries the issued-to / site / validity window / peer Curve25519 pubkey / endpoint list and is ECDSA P-256-signed by the offline CA. Hand `alice-bundle.cbor` to the end-user via your normal out-of-band channel — encrypted email, file drop, USB, or QR scan via [`docs/qr-bundle.md`](qr-bundle.md) for an air-gapped device.
-
-The bundle is single-use-by-policy but technically reusable until `not-after`; rotate by minting a new one before the old one expires.
+Use the bundle once. It remains reusable until it expires. Issue a
+replacement before expiry.
 
 ## 2. End-user installs goat-client
 
