@@ -7,7 +7,7 @@ Per-platform packagers for the goat-client desktop binaries:
 | `deb/`           | `.deb`    | systemd `goat-clientd.service`                               | XDG `.desktop` + icon            | `nfpm`             |
 | `rpm/`           | `.rpm`    | systemd `goat-clientd.service`                               | XDG `.desktop` + icon            | `nfpm`             |
 | `dmg/`           | `.dmg` + nested `.pkg`                              | launchd `LaunchDaemon`            | `.app` bundle in `/Applications` | `pkgbuild`+`hdiutil` |
-| `msi/`           | `.msi` (WiX), `.exe` (NSIS fallback) | Windows Service                                            | Start Menu + Desktop shortcuts | `wix` (v4) or `makensis` |
+| `msi/`           | `.msi` (WiX), `.exe` (NSIS fallback) | [Windows startup limitations](#install-round-trip-checks) | Start Menu + Desktop shortcuts | `wix` (v4) or `makensis` |
 | `deb-headless/`  | `.deb`    | systemd `goat-clientd-headless.service`                     | — (daemon only)                  | `nfpm`             |
 | `rpm-headless/`  | `.rpm`    | systemd `goat-clientd-headless.service`                     | — (daemon only)                  | `nfpm`             |
 
@@ -17,18 +17,19 @@ runs; the CI release matrix does that step.
 
 ## Install layout
 
-Same logical layout across platforms — only the path conventions differ:
+These paths describe the packaging files. Check the [service prerequisites](../README.md#install-a-desktop-package)
+before you use them. Confirm the actual paths with the distributor.
 
 | Logical path        | Linux                                 | macOS                                    | Windows                                |
 |---------------------|---------------------------------------|------------------------------------------|----------------------------------------|
 | Daemon binary       | `/usr/bin/goat-clientd`               | `/usr/local/bin/goat-clientd`            | `%ProgramFiles%\goat-client\goat-clientd.exe` |
 | GUI binary          | `/usr/bin/goat-client`                | `/Applications/goat-client.app`          | `%ProgramFiles%\goat-client\goat-client.exe`  |
-| Service launcher    | `/{lib,usr/lib}/systemd/system/goat-clientd.service` | `/Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist` | Windows Service `goat-clientd` | <!-- oss-allow: existing app identifier -->
+| Service launcher    | `/{lib,usr/lib}/systemd/system/goat-clientd.service` | `/Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist` | WiX service entry (incompatible), none for NSIS | <!-- oss-allow: existing app identifier -->
 | GUI launcher        | `/usr/share/applications/goat-client.desktop` | `.app` bundle (above)             | Start Menu + Desktop shortcuts (MSI) |
 | Operator config env | `/etc/{default,sysconfig}/goat-client` | (none — flags only on launchd plist)    | Service `Arguments=` (MSI)             |
 | Bundle drop dir     | `/var/lib/goat-client`                | `/Library/Application Support/goat-client` | `%ProgramData%\goat-client`         |
-| IPC socket / pipe   | `/run/goat-client/ipc.sock`           | `/var/run/goat-client/ipc.sock`          | `\\.\pipe\goat-client`                 |
-| Logs                | `/var/log/goat-client/`               | `/var/log/goat-client/`                  | Service writes to `%ProgramData%\goat-client\logs\` |
+| IPC socket / pipe   | `/run/goat-client/ipc.sock`           | `/var/run/goat-client/ipc.sock`          | `\\.\pipe\goat-clientd` (daemon default) |
+| Logs                | `/var/log/goat-client/`               | `/var/log/goat-client/`                  | Console or distributor's wrapper |
 
 The daemon listens on the IPC socket / pipe; the GUI talks to it via JSON-RPC
 (method set in `internal/ipc/`).
@@ -53,12 +54,26 @@ modes at runtime without reinstalling via `goat-client setmode <mode>`.
 
 ### deb / rpm — `nfpm` (linux)
 
+Start in the repository root on Linux amd64. Install nFPM, `envsubst`
+and the [desktop build prerequisites](../README.md#build-from-source).
+The desktop GUI requires CGO. For desktop DEB and RPM installations,
+check that the target system provides `libGL.so.1` for the GLX backend
+(`libgl1` on Debian and Ubuntu; `mesa-libGL` or `libglvnd-glx` on Fedora
+and RHEL). The desktop DEB declares only `libc6` and the desktop RPM
+declares only `glibc` and `shadow-utils`, so package installation alone
+does not confirm that the GUI can start.
+
+Before deploying a package, check the
+[desktop service flags](../README.md#build-from-source) and configure
+[enrollment trust](../README.md#desktop-enrollment-trust).
+The headless RPM also passes unsupported flags and uses `Type=notify`.
+Install a compatible unit and follow the [headless RPM service checks](../docs/quickstart.md#2-end-user-installs-goat-client)
+before enrollment. The headless DEB uses `Type=simple`.
+
 ```sh
-# Build the daemon + GUI for the target arch first.
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client  ./cmd/goat-client
+mkdir -p dist/linux_amd64 dist/linux_amd64-headless
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 
 # For the headless package, build the daemon a second time with the
 # headless build tag and drop into dist/linux_${GOARCH}-headless/.
@@ -106,7 +121,8 @@ launch it without `xattr -d com.apple.quarantine` first.
 
 ```powershell
 # Build the daemon + GUI on a Windows runner.
-$env:CGO_ENABLED=0
+# Use the Windows C compiler from the native release build.
+$env:CGO_ENABLED=1
 $env:GOOS='windows'; $env:GOARCH='amd64'
 go build -trimpath -buildvcs=false -o dist\windows_amd64\goat-clientd.exe .\cmd\goat-clientd
 go build -trimpath -buildvcs=false -o dist\windows_amd64\goat-client.exe  .\cmd\goat-client
@@ -127,12 +143,34 @@ makensis /DARCH=amd64 packaging\msi\installer.nsis
 
 ## Install round-trip checks
 
-One install/uninstall round-trip per platform, on CI runners:
+Use a clean test machine for each package. Before installation, confirm
+the [trust file](../README.md#desktop-enrollment-trust) and read the
+[desktop prerequisites](../README.md#install-a-desktop-package).
+If a prerequisite is missing, stop the test.
 
-- `ubuntu-22.04` runner: `dpkg -i dist/goat-client_*.deb`, `systemctl is-active goat-clientd`, `dpkg -r goat-client`.
-- `fedora` container: `dnf install -y dist/goat-client-*.rpm`, `systemctl is-active goat-clientd`, `dnf remove -y goat-client`.
-- `macos-14` runner: `installer -pkg dist/goat-client-*-arm64.pkg -target /`, `launchctl list io.dlf-dds.goat-clientd`, `pkgutil --forget io.dlf-dds.goat-client && rm -rf /Applications/goat-client.app /usr/local/bin/goat-client*`. <!-- oss-allow: existing app identifier -->
-- `windows-2022` runner: `msiexec /qn /i dist\goat-client-*-amd64.msi`, `Get-Service goat-clientd`, `msiexec /qn /x dist\goat-client-*-amd64.msi`.
+- **Linux desktop DEB and RPM.** Obtain a compatible unit before installation.
+  After installation, put the approved unit in `/etc/systemd/system/goat-clientd.service`
+  and check local overrides. Run `sudo systemctl daemon-reload && sudo systemctl restart goat-clientd && systemctl is-active goat-clientd`.
+- **Linux headless.** For the RPM, [replace the headless unit, reload systemd and restart the daemon](../docs/quickstart.md#2-end-user-installs-goat-client).
+  For both formats, check `systemctl is-active goat-clientd-headless`.
+- **macOS.** Use a package with a compatible LaunchDaemon. Run
+  `sudo launchctl print system/io.dlf-dds.goat-clientd` and confirm a
+  running `goat-clientd` process. The job can remain registered if startup fails. <!-- oss-allow: existing app identifier -->
+- **Windows.** The bundled WiX and NSIS installers cannot start a working
+  service with this daemon. Install the distributor's approved package.
+  [Start the daemon](../docs/troubleshooting.md#windows) as the distributor directs.
+  Confirm that `goat-clientd.exe` stays running.
+
+If any step fails, stop the test. For each platform, run
+[`goat-client status`](../docs/cli.md#status) under the daemon's account.
+Use `--daemon-addr` with the actual socket or named pipe.
+For headless packages, supply a separate client binary. Require a successful
+reply with the expected mode and a tunnel state. If the client cannot
+reach the daemon, the check fails.
+
+After the check, stop the daemon and uninstall the package. Use
+`dpkg -r goat-client` or `dnf remove goat-client` for Linux desktop
+packages. For other packages, follow the distributor's removal instructions.
 
 ## Signing
 

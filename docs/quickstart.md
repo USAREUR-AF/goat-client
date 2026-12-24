@@ -9,84 +9,137 @@ End-to-end walk: operator mints a bundle, end-user installs goat-client and impo
 
 ## 1. Operator mints the bundle
 
-Bundle creation lives in goatcore under [`ops/enrollment/cmd/bundle-create`](https://github.com/USAREUR-AF/goatcore/tree/main/ops/enrollment/cmd/bundle-create). Operator runs (against the offline CA, on a clean operator machine):
+Follow the operator steps in goatcore's [new peer onboarding procedure](https://github.com/USAREUR-AF/goatcore/blob/main/docs/design/wg-cp0-peer-lifecycle.md#a-new-peer-onboarding).
+Use your site's approved signing mode. The example uses a development CA.
+For the current options, run `go run ./cmd/bundle-create --help` from
+[`ops/enrollment`](https://github.com/USAREUR-AF/goatcore/tree/main/ops/enrollment) in the goatcore checkout.
 
-```bash
-cd goatcore   # a clone of github.com/USAREUR-AF/goatcore
-go run ./ops/enrollment/cmd/bundle-create \
-  --ca-key   /path/to/offline-ca/signing.key \
-  --ca-cert  /path/to/offline-ca/ca.pem \
-  --issued-to "alice@example.com" \
-  --site      "site-prod-1" \
-  --not-after "2026-08-10T00:00:00Z" \
-  --endpoint  "203.0.113.42:51820" \
-  --peer-pubkey-out alice.peer.pub \
-  --out alice-bundle.cbor
-```
+Issue one signed bundle per device. The bundle contains the device's
+private key. Deliver it to the intended user through an approved secure
+channel. For an offline device, see [QR delivery](qr-bundle.md).
+The examples below use `alice-bundle.cbor` as the filename.
 
-The CBOR bundle (~1.5 kB) carries the issued-to / site / validity window / peer Curve25519 pubkey / endpoint list and is ECDSA P-256-signed by the offline CA. Hand `alice-bundle.cbor` to the end-user via your normal out-of-band channel — encrypted email, file drop, USB, or QR scan via [`docs/qr-bundle.md`](qr-bundle.md) for an air-gapped device.
-
-The bundle is single-use-by-policy but technically reusable until `not-after`; rotate by minting a new one before the old one expires.
+Use the bundle once. It remains reusable until it expires. Issue a
+replacement before expiry.
 
 ## 2. End-user installs goat-client
 
-Pick the package from the [releases page](https://github.com/USAREUR-AF/goat-client/releases). The full install + cosign-verify recipes live in the [README](../README.md#install). Short form:
+Get the package from your operator. Confirm the [trust file and startup
+arguments](../README.md#desktop-enrollment-trust) before you import a bundle.
+For desktop packages, follow the [install instructions](../README.md#install).
+
+For the headless RPM, the bundled unit passes unsupported flags and
+uses `Type=notify`. Before checking the service, have the administrator
+install a compatible unit from the distributor as
+`/etc/systemd/system/goat-clientd-headless.service`. Preserve local
+settings. Check the unit and overrides against the approved configuration,
+then run the following commands.
 
 ```bash
-# Linux (Debian / Ubuntu)
-sudo dpkg -i goat-client_${VERSION}_amd64.deb
-
-# Linux (Fedora / RHEL)
-sudo dnf install ./goat-client-${VERSION}-1.x86_64.rpm
-
-# macOS
-hdiutil attach goat-client-${VERSION}-arm64.dmg && \
-  sudo installer -pkg "/Volumes/goat-client/goat-client.pkg" -target /
-
-# Windows (PowerShell, elevated)
-msiexec /i goat-client-$env:VERSION-amd64.msi /qn
+sudo systemctl daemon-reload &&
+sudo systemctl restart goat-clientd-headless &&
+systemctl is-active goat-clientd-headless
 ```
 
-The daemon (`goat-clientd`) auto-starts as a system service on all three platforms and idles waiting for a bundle.
+On Linux, check the unit for the package you installed.
+
+| Package | Check the service |
+|---|---|
+| Desktop DEB or RPM | `systemctl is-active goat-clientd` |
+| Headless DEB or RPM | `systemctl is-active goat-clientd-headless` |
+
+The headless DEB uses `Type=simple`. For every package, stop if startup
+fails or the operator cannot confirm the trust file and bundle path.
 
 ## 3. End-user imports the bundle
 
-Two paths — pick whichever your end-user prefers.
+For first enrollment, use the desktop app or the manual steps below.
+If a profile already exists, see [Replace a bundle](#replace-a-bundle).
 
 ### 3a. GUI bundle import (default)
 
-Launch the goat-client app from your application menu / Start Menu / `/Applications`. The window opens to the bundle-import dialog. Either:
+On Linux and macOS, check the [desktop connection](../README.md#desktop-connection-on-linux-and-macos)
+before importing or replacing a bundle. The app needs the daemon's socket
+and account. If the packaged service uses a different account from the
+desktop session, ask the operator to handle the import. Keep the socket
+permissions unchanged.
 
-- **Drag and drop** `alice-bundle.cbor` onto the dialog, or
-- Click **Choose file…** and navigate to it, or
-- **Double-click `alice-bundle.cbor`** in your file manager — on platforms where the package registers the `.cbor` MIME type, this opens the GUI and pre-fills the dialog.
-
-The dialog parses the CBOR locally (no network) and renders:
-
-- Issued to (e.g. `alice@example.com`)
-- Site (e.g. `site-prod-1`)
-- Not before / not after (validity window)
-- Peer pubkey (Curve25519, base64)
-- Endpoint list (`host:port` per endpoint)
-
-Click **Apply**. The GUI hands the parsed bundle to the daemon over local IPC; the daemon verifies the ECDSA P-256 signature against the pinned offline-CA root, persists the bundle to the platform-specific bundle directory (mode 0600), and brings up the wg-cp0 tunnel. The system tray icon goes amber → green when handshake completes.
+Open **Bundle** in the desktop app. Drag the file onto the window or
+click **Choose bundle file...**. Check the device, site, validity dates
+and peer key against the operator's information. If they match, click
+**Apply**. The app sends the bundle to the running daemon for verification
+and storage. Stop if the import fails. After a successful import, click
+**Connect** if disconnected and check **Status** for a recent handshake.
 
 ### 3b. Manual drop (headless / scripted)
 
-If there's no GUI on the box, drop the bundle at the platform path and restart the daemon. The daemon reads it on startup, verifies, and brings up the tunnel.
+Use this method only when the profile store is empty. Have the operator
+verify the signed bundle, intended device and validity period before
+copying it. Legacy migration can activate an expired bundle. If the
+operator cannot confirm that the bundle is current, stop and request
+a fresh bundle.
+
+Confirm the daemon's configured path and service account first. On startup, a successful
+migration creates and activates the `default` profile and leaves the
+original file in place. The daemon skips migration if any profile exists.
 
 | Platform | Bundle path                                              | Restart command                                              |
 |----------|----------------------------------------------------------|--------------------------------------------------------------|
-| Linux    | `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+| Linux desktop| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+| Linux headless| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd-headless`                        |
 | macOS    | `/Library/Application Support/goat-client/bundle.cbor`   | `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` | <!-- oss-allow: existing app identifier -->
-| Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | `Restart-Service goat-clientd`                               |
+| Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | Restart the `goat-clientd.exe` process (or the distributor's service wrapper) |
+
+For Linux, first confirm the unit runs as `goat-client` and uses
+`--bundle=/var/lib/goat-client/bundle.cbor`. If the user or path differs,
+ask the operator for the matching settings. Keep the bundle readable only
+by the service account. On Windows, confirm the service passes
+`--bundle=%ProgramData%\goat-client\bundle.cbor` before any positional
+argument; without a parsed `--bundle` flag, the daemon falls back to
+`%APPDATA%\goat-client\bundle.cbor` under the service account.
 
 ```bash
-# Linux example
-sudo install -o root -g root -m 0600 alice-bundle.cbor /var/lib/goat-client/bundle.cbor
-sudo systemctl restart goat-clientd
-sudo journalctl -u goat-clientd -f       # watch handshake; Ctrl-C to stop tailing
+sudo install -o goat-client -g goat-client -m 0600 alice-bundle.cbor /var/lib/goat-client/bundle.cbor
 ```
+
+After the copy succeeds, run only the commands for your package. Press
+Ctrl-C to stop following the log.
+
+| Linux package | Restart and follow the log |
+|---|---|
+| Desktop | `sudo systemctl restart goat-clientd && sudo journalctl -u goat-clientd -f` |
+| Headless | `sudo systemctl restart goat-clientd-headless && sudo journalctl -u goat-clientd-headless -f` |
+
+### Replace a bundle
+
+Copying a new file over `bundle.cbor` and restarting leaves the old
+profile in use. The one-shot `--import-bundle` command also runs before
+the daemon loads the active profile.
+
+1. On Linux and macOS, check the account and socket in section 3a. In the desktop app, open **Profiles**. Confirm the intended profile
+   is active. Before switching to an inactive profile, confirm that its
+   existing bundle is still valid — switching can attempt to connect
+   before you import the replacement. If the existing bundle has expired
+   or you cannot confirm its validity, leave the profile inactive and
+   contact your operator. Otherwise, select the profile, click **Switch
+   to selected**, and confirm the active marker before continuing.
+2. Disconnect the tunnel. Open **Bundle** and choose the replacement.
+   Verify its details and click **Apply**. The running daemon replaces
+   the active profile's bundle after validation.
+3. Check the site and expiration date after the import. Reconnect and
+   check for a recent handshake. Stop if the import fails or the details
+   differ from what the operator issued.
+
+On headless Linux, have the operator run a compatible local client as
+the daemon's service account (`goat-client` in the packaged units).
+Use the running daemon's configured socket. The headless DEB sets
+`/run/goat-client/ipc.sock`. Check the replacement unit for the RPM.
+The packaged daemon checks the client's user ID for changes, including
+`importBundle`. Access to the socket alone is insufficient.
+
+Confirm the active profile, disconnect, send the replacement through
+`importBundle`, verify the reply and reconnect. If no compatible client
+is available, contact the distributor. Keep the existing profiles intact.
 
 ## 4. Verify the tunnel is up
 
@@ -144,4 +197,4 @@ If the tunnel handshakes but ping fails, the most likely culprit is DNS resoluti
 - [`cli.md`](cli.md) — drive + inspect the daemon from a shell (`goat-client status / connect / disconnect / getmode / setmode`); the load-bearing path for headless boxes and ops scripts.
 - [`troubleshooting.md`](troubleshooting.md) — when something doesn't come up.
 - [`qr-bundle.md`](qr-bundle.md) — QR-encoded bundles for air-gapped or mobile delivery.
-- [README → Verifying release artifacts](../README.md#verifying-release-artifacts) — confirm your install came from a signed release before running the daemon as root.
+- [README → Verifying release artifacts](../README.md#verifying-release-artifacts) — verify the signature on a published desktop archive.

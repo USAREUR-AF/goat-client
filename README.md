@@ -23,65 +23,141 @@ Three operating modes on every platform: `wg-cp0-only` (the outer tunnel alone),
 
 ## Install
 
-Pick the package for your OS from the [releases page](https://github.com/USAREUR-AF/goat-client/releases). Set `VERSION` to the release you want; the examples use the shell variable. All assets are cosign-signed; see [Verifying release artifacts](#verifying-release-artifacts) below.
+This repository has no published desktop release yet. Get a package from your operator. A
+plain build of this public checkout cannot accept a signed enrollment bundle
+until the operator installs the [enrollment trust file](#desktop-enrollment-trust).
 
-### Debian / Ubuntu (.deb)
+To try the build without enrolling a device, follow [Build from source](#build-from-source).
+For future downloads, check the [releases page](https://github.com/USAREUR-AF/goat-client/releases)
+and [verify the archive](#verifying-release-artifacts) before using it.
 
-```bash
-curl -fL -o goat-client.deb \
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}/goat-client_${VERSION}_amd64.deb
-sudo dpkg -i goat-client.deb
-sudo systemctl status goat-clientd        # daemon auto-starts
-```
+### Desktop enrollment trust
 
-### Fedora / RHEL (.rpm)
+Before starting `goat-clientd`, verify the offline CA's public key with
+your operator through a separate trusted channel. Install the ECDSA P-256
+public key or certificate in [PEM format](internal/bundle/trust.go) as
+`trust-roots.pem`. Keep the private key offline.
 
-```bash
-curl -fL -o goat-client.rpm \
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}/goat-client-${VERSION}-1.x86_64.rpm
-sudo dnf install ./goat-client.rpm
-sudo systemctl status goat-clientd        # daemon auto-starts
-```
+Give the service account read access. Allow only administrators to change
+the file or its parent directory.
 
-### macOS (.dmg)
+Before enrollment, check the service's actual startup command with the
+distributor. Pass the verified file's absolute path to `goat-clientd`, for
+example `--trust-roots=/etc/goat-client/trust-roots.pem` on Linux. Put the
+flag before any positional argument. The [Windows installer](packaging/msi/goat-client.wxs)
+puts `run` first. The daemon ignores flags after `run`, so appending
+`--trust-roots` there leaves the default in effect.
 
-```bash
-curl -fL -o goat-client.dmg \
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}/goat-client-${VERSION}-arm64.dmg
-hdiutil attach goat-client.dmg
-sudo installer -pkg "/Volumes/goat-client/goat-client.pkg" -target /
-hdiutil detach "/Volumes/goat-client"
-sudo launchctl print system/io.dlf-dds.goat-clientd | head   # daemon auto-starts  (oss-allow: existing app identifier)
-```
+Without a parsed flag, the daemon reads `trust-roots.pem` from the service
+account's [configuration directory](internal/daemon/paths.go). It exits if
+it cannot load the file. A running service can still be using a different
+file. Confirm that the effective path points to the file you verified.
+Restart the service after replacing the file.
 
-Engineering builds ship unsigned. If Gatekeeper refuses to launch the GUI, clear the quarantine attribute first: `xattr -d com.apple.quarantine /Applications/goat-client.app`.
+### Install a desktop package
 
-### Windows (.msi)
+Use a package built for your platform and deployment. Confirm its origin with
+your operator before installation. A desktop archive contains the daemon
+and GUI. Extracting it does not register a system service.
+Before installing on Linux, get a compatible desktop service unit from
+the distributor. The bundled DEB and RPM units pass unsupported flags and
+use `Type=notify`. The daemon never sends the `READY=1` signal that systemd
+expects. The replacement needs supported flags and a compatible service
+type, such as `Type=simple`. Confirm the trust file, service account,
+socket path and bundle path with the operator.
 
-```powershell
-Invoke-WebRequest -OutFile goat-client.msi `
-  https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v$env:VERSION/goat-client-$env:VERSION-amd64.msi
-msiexec /i goat-client.msi /qn
-Get-Service goat-clientd                  # daemon auto-starts
-```
+On macOS, the bundled launchd plist passes `--bundle-dir`, `--ipc-socket`
+and `--log-file`. The daemon rejects these flags. Ask the distributor
+for a package with a compatible launch daemon before installing.
+`launchctl print` shows registration even if startup fails. Check for
+a running process and confirm the client can reach it before enrollment.
 
-Engineering builds ship without an Authenticode signature; SmartScreen will warn on first launch.
+On Windows, the bundled WiX and NSIS installers do not produce a working
+service with the current daemon: `goat-clientd` does not implement the
+Windows Service Control Manager API or `service` subcommands, the WiX
+manifest puts `run` before its flags (so trailing flags are ignored),
+and the named pipe uses owner-only access (`LocalSystem` vs. an
+interactive desktop user). Ask the distributor for a compatible Windows
+package and confirm how the daemon is started before installing.
+
+On Linux, replace the package filename below with the actual path. Package
+installation can start the bundled unit and still report success if the
+service fails. Complete the Linux steps below the table before enrollment.
+
+| Platform | Install the approved package | After installation |
+|---|---|---|
+| Debian or Ubuntu | `sudo apt install ./goat-client.deb` | Complete the Linux steps below. |
+| Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | Complete the Linux steps below. |
+| macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` and confirm a running `goat-clientd` process |
+| Windows | Run the distributor's approved installer as an administrator. | Start `goat-clientd.exe` as documented by the distributor (the current daemon has no Windows SCM handler; see [troubleshooting](docs/troubleshooting.md#windows)) and confirm a running `goat-clientd` process |
+
+If the operating system rejects the package, stop and contact the
+distributor.
+
+**Linux desktop after installation**
+
+1. Have the administrator install the approved replacement as
+   `/etc/systemd/system/goat-clientd.service`. Preserve any local settings
+   and check the file and any local overrides with
+   `systemctl cat goat-clientd`. Stop if they conflict with the approved
+   settings.
+2. Reload systemd, restart the service and check it in order.
+
+   ```bash
+   sudo systemctl daemon-reload &&
+   sudo systemctl restart goat-clientd &&
+   systemctl is-active goat-clientd
+   ```
+
+3. If a step fails, stop and contact the distributor. An active service
+   alone does not confirm enrollment.
+
+### Desktop connection on Linux and macOS
+
+The packaged desktop launcher starts `goat-client` with no arguments (the GUI has no socket setting), so it dials `unix:///var/run/goat-clientd.sock`.
+Without `--socket`, `goat-clientd` uses a per-user default path (`$XDG_RUNTIME_DIR/goat-clientd.sock`, `~/.goat-client/goat-clientd.sock`, or `/tmp/goat-clientd.sock`) that the packaged launcher cannot reach.
+To use the packaged launcher directly, the replacement unit must pass `--socket=/var/run/goat-clientd.sock` and the service account must be able to create that socket.
+If the approved unit uses another path, such as `--socket=/run/goat-client/ipc.sock`, launch `goat-client` from the command line with `--daemon-addr=unix:///run/goat-client/ipc.sock`.
+Confirm the address with the distributor before starting the app.
+
+The Unix socket is private to its owner (mode `0600`). A normal desktop
+session under another account cannot use the Linux service running as
+`goat-client` or the macOS LaunchDaemon running as `root`. Use the app
+only when the distributor supports a session under the same account as
+the daemon. Keep the socket private. If the accounts or paths differ,
+stop and ask the operator to perform enrollment through an authorized
+client or the first-import procedure below.
 
 ## First run
 
-After install, the daemon (`goat-clientd`) is running but inactive — it has no bundle. Two ways to give it one:
+Confirm the service is running. For first enrollment, use one of these
+methods. For a replacement, follow the [profile instructions](docs/quickstart.md#replace-a-bundle).
 
-1. **GUI bundle import (recommended).** Launch the goat-client app from your application menu / Start Menu / `/Applications`. The window opens to a bundle-import dialog; drag-drop the `bundle.cbor` your operator gave you, or use the file picker. The dialog renders the issued-to / site / expires / peer pubkey / endpoints from the parsed CBOR; click **Apply** to hand it to the daemon. The system tray icon turns amber while the tunnel comes up, then green once handshake completes.
+1. **Desktop app.** Open **Bundle**, choose the file, check its details
+   and click **Apply**. Confirm the import succeeded. Click **Connect**
+   if disconnected, then check **Status** for a recent handshake.
 
-2. **Manual drop.** Place `bundle.cbor` at the platform-specific bundle directory and restart the daemon:
+2. **Manual drop for an empty profile store.** Have the operator verify
+   the signed bundle and its validity period before copying it. Legacy
+   migration can activate an expired bundle. If in doubt, stop and
+   request a fresh bundle. Check the configured
+   bundle path and account permissions in the [manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted).
+   A successful import creates an active profile. Copying another file
+   to the same path and restarting cannot replace that profile.
 
    | Platform | Bundle path                                              | Restart command                                              |
    |----------|----------------------------------------------------------|--------------------------------------------------------------|
-   | Linux    | `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+   | Linux desktop| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd`                        |
+   | Linux headless| `/var/lib/goat-client/bundle.cbor`                       | `sudo systemctl restart goat-clientd-headless`                        |
    | macOS    | `/Library/Application Support/goat-client/bundle.cbor`   | `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` | <!-- oss-allow: existing app identifier -->
-   | Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | `Restart-Service goat-clientd`                               |
+   | Windows  | `%ProgramData%\goat-client\bundle.cbor`                  | Restart the `goat-clientd.exe` process (or the distributor's service wrapper) |
 
-The daemon writes status + handshake details to its log directory (`/var/log/goat-client/` on Linux/macOS, `%ProgramData%\goat-client\logs\` on Windows). See [docs/quickstart.md](docs/quickstart.md) for the operator → end-user end-to-end walk and [docs/troubleshooting.md](docs/troubleshooting.md) when something doesn't come up.
+   On Windows, `%ProgramData%\goat-client\bundle.cbor` applies only when the
+   service passes `--bundle` before any positional argument; otherwise
+   `goat-clientd` falls back to `%APPDATA%\goat-client\bundle.cbor` under
+   the service account.
+
+The daemon writes status and handshake details to stdout/stderr (captured by `journalctl -u goat-clientd` on Linux, redirected by launchd to `/var/log/goat-client/goat-clientd.{stdout,stderr}.log` on macOS, or printed to the elevated console on Windows unless redirected by a service wrapper). See [docs/quickstart.md](docs/quickstart.md) for the operator → end-user end-to-end walk and [docs/troubleshooting.md](docs/troubleshooting.md) when something doesn't come up.
 
 ## CLI (`goat-client`)
 
@@ -95,49 +171,60 @@ goat-client getmode       # print the active v0.2 mode
 goat-client setmode <wg-cp0-only|netbird-only|combined>   # switch mode at runtime
 ```
 
-On a headless box, import the bundle with the daemon's one-shot mode, then drive it from the shell:
+The Linux headless packages install only `goat-clientd`. Follow the
+[manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted)
+for first enrollment. The `goat-client status` command requires the
+separate client binary.
 
-```bash
-sudo goat-clientd --import-bundle alice-bundle.cbor   # validate + persist, then exit
-goat-client status                                    # inspect; daemon auto-connects on (re)start
-```
+**One-shot import is for an empty profile store only.** The daemon processes
+`--import-bundle` before loading the active profile. For a replacement,
+follow the [profile instructions](docs/quickstart.md#replace-a-bundle).
+
+For a one-shot first import, stop the service. Run
+`goat-clientd --import-bundle` with the bundle filename as the service
+account (`goat-client` in the Linux packages). Use the service's trust
+and storage settings. Give that account read access to the input file
+and write access to its profile directory. Running as root can leave
+the service unable to read the private profile file (mode `0600`).
+After a successful import, start the service and verify the connection.
+Import can succeed even if the initial connection fails.
 
 Full subcommand reference, output fields, exit codes, and `--daemon-addr` override: **[docs/cli.md](docs/cli.md)**.
 
 ## Verifying release artifacts
 
-Every release archive is cosign-signed (keyless / OIDC, GitHub Actions identity). Verify before installing:
+Use this example only after the [release workflow](.github/workflows/release.yml)
+has published the Linux amd64 archive, checksums and both Cosign bundles.
+Set `RELEASE_TAG` to the exact `goat-client-v…` tag on the release page.
+Use GitHub CLI and Cosign in an empty directory. If GitHub CLI requires
+a login, check it with `gh auth status --hostname github.com`.
+
+Run `cosign version` before you verify these legacy bundles. Use Cosign
+2.6.5 or later in the 2.x series, or 3.1.3 or later in the 3.x series.
+[Older versions](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
+can skip the certificate identity and issuer checks.
 
 ```bash
-# Fetch the artifact, the signature, and the certificate.
-ASSET=goat-client_${VERSION}_amd64.deb
-BASE=https://github.com/USAREUR-AF/goat-client/releases/download/goat-client-v${VERSION}
-curl -fLO "$BASE/$ASSET"
-curl -fLO "$BASE/$ASSET.sig"
-curl -fLO "$BASE/$ASSET.pem"
-
-# Verify (cosign 2.x).
-cosign verify-blob \
-  --certificate "$ASSET.pem" \
-  --signature   "$ASSET.sig" \
-  --certificate-identity-regexp 'https://github\.com/USAREUR-AF/goat-client/\.github/workflows/release\.yml@refs/tags/goat-client-v.*' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  "$ASSET"
+(
+  set -e
+  repo=USAREUR-AF/goat-client
+  tag=${RELEASE_TAG:?Set RELEASE_TAG to a published tag}
+  archive=goat-client-linux-amd64.tar.gz
+  for asset in "$archive" SHA256SUMS; do
+    gh release download "$tag" --repo "$repo" \
+      --pattern "$asset" --pattern "$asset.cosign-bundle"
+    cosign verify-blob \
+      --bundle "$asset.cosign-bundle" \
+      --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$tag" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      "$asset"
+  done
+)
 ```
 
-The aggregate `SHA256SUMS` file (also signed) lets you verify all six desktop archives in one shot:
-
-```bash
-curl -fLO "$BASE/SHA256SUMS"
-curl -fLO "$BASE/SHA256SUMS.sig"
-curl -fLO "$BASE/SHA256SUMS.pem"
-cosign verify-blob \
-  --certificate SHA256SUMS.pem --signature SHA256SUMS.sig \
-  --certificate-identity-regexp 'https://github\.com/USAREUR-AF/goat-client/\.github/workflows/release\.yml@refs/tags/goat-client-v.*' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  SHA256SUMS
-sha256sum -c SHA256SUMS    # verifies whichever archives are present locally
-```
+Continue only if Cosign reports `Verified OK` for **both** files. On Linux,
+run `sha256sum --check --ignore-missing SHA256SUMS` in the same directory.
+Confirm the line for your archive ends in `OK` before extracting it.
 
 ## License
 
@@ -145,13 +232,45 @@ Apache 2.0 (see [LICENSE](LICENSE)). Forked from netbird's BSD-3-Clause-licensed
 
 ## Build from source
 
+Start at the repository root with Go 1.26.0 or later (see [go.mod](go.mod)).
+For a native Linux amd64 desktop build, use a C compiler, `pkg-config` and
+the [graphics development packages](.github/workflows/release.yml) for Fyne.
+On Ubuntu these include `libgl1-mesa-dev`, `xorg-dev`, `libxkbcommon-dev`,
+`libwayland-dev` and `libxxf86vm-dev`.
+
 ```bash
-go build ./...    # daemon + GUI, all six platforms compile clean
+mkdir -p dist/linux_amd64
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-clientd ./cmd/goat-clientd
+GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -buildvcs=false -o dist/linux_amd64/goat-client ./cmd/goat-client
 ```
 
-A public build trusts the system roots only and pins no enrollment-bundle signing key. A deployment that uses a private CA adds its root certificate to [`internal/ipc/grpc/trust/`](internal/ipc/grpc/trust/README.md) and its bundle-signing public keys to [`internal/trustanchor/anchors.yaml`](internal/trustanchor/anchors.yaml) (then `go generate ./internal/trustanchor`) before building.
+Check that `dist/linux_amd64/` contains both `goat-clientd` and `goat-client`.
+With nFPM 2.46 and `envsubst` installed, build a local test package.
+The version below labels the local build.
 
-Cross-compile to any of the six desktop targets via `GOOS` / `GOARCH` — see [.github/workflows/release.yml](.github/workflows/release.yml) for the canonical flag set (`-trimpath -buildvcs=false`). The release matrix runs on per-OS native runners with `CGO_ENABLED=1` so the Fyne GUI links against each platform's native graphics deps; a daemon-only build works with `CGO_ENABLED=0`.
+```bash
+GOARCH=amd64 VERSION=0.0.1 packaging/build-linux-pkg.sh deb
+```
+
+Look for the `.deb` under `dist/`. See [desktop packaging](packaging/README.md)
+for RPM, macOS, Windows and headless builds. The GUI needs CGO and the
+target platform's native graphics toolchain.
+
+The desktop [DEB](packaging/deb/systemd/goat-clientd.service) and
+[RPM](packaging/rpm/systemd/goat-clientd.service) service files pass
+`--bundle-dir`, `--ipc-socket` and `--log-file`. The current
+[daemon](cmd/goat-clientd/main.go) rejects these flags. Use the local
+packages to check their contents. Deployments need a compatible service
+configuration and the [desktop trust file](#desktop-enrollment-trust).
+
+For server TLS, a public build uses the system roots. If your servers use
+a private CA, add its root certificate to
+[`internal/ipc/grpc/trust/`](internal/ipc/grpc/trust/README.md) before building.
+
+For mobile enrollment, add the bundle-signing public keys to
+[`anchors.yaml`](internal/trustanchor/anchors.yaml) and run
+`go generate ./internal/trustanchor` before building. This embeds the public
+keys in the mobile build. The desktop daemon still needs its PEM file.
 
 ### iOS
 

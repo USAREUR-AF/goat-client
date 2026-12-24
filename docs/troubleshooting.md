@@ -4,9 +4,13 @@ Symptoms-first guide for the things that break between install and "tunnel up". 
 
 ## Daemon won't start
 
-The packagers register `goat-clientd` as a system service and it should auto-start at install + at boot. If `systemctl is-active goat-clientd` (or the platform equivalent) reports `failed`, `inactive`, or `unknown`:
+Check the [desktop service prerequisites](../README.md#install-a-desktop-package)
+or the [headless RPM unit](quickstart.md#2-end-user-installs-goat-client)
+before you troubleshoot startup.
 
 ### Linux (systemd)
+
+For headless packages, use `goat-clientd-headless` in both commands.
 
 ```bash
 systemctl status goat-clientd
@@ -15,7 +19,7 @@ journalctl -u goat-clientd -n 200 --no-pager
 
 Common log lines and what they mean:
 
-- `permission denied` opening `/dev/net/tun` — the daemon isn't running as root (the `.deb` / `.rpm` install wires the systemd unit as `root` by default; if a local edit changed `User=`, revert it).
+- `permission denied` opening `/dev/net/tun` — the daemon lacks `CAP_NET_ADMIN` (packaged Linux systemd units run as `User=goat-client` with `AmbientCapabilities=CAP_NET_ADMIN`; check `systemctl cat goat-clientd` or `goat-clientd-headless` for overrides that dropped the capability).
 - `failed to bind unix socket /run/goat-client/ipc.sock` — `/run/goat-client/` doesn't exist or has the wrong owner. The systemd unit creates it via `RuntimeDirectory=goat-client`; check the unit hasn't been edited.
 - `bundle expired (NotAfter ...)` — see [bundle import rejected](#bundle-import-rejected).
 - nothing in the journal at all — the unit didn't load. Check `systemctl cat goat-clientd` actually points at the binary the package installed (`/usr/bin/goat-clientd`).
@@ -25,20 +29,23 @@ Common log lines and what they mean:
 ```bash
 sudo launchctl print system/io.dlf-dds.goat-clientd  # oss-allow: existing app identifier
 sudo log show --predicate 'subsystem == "io.dlf-dds.goat-clientd"' --last 30m --info  # oss-allow: existing app identifier
-sudo cat /var/log/goat-client/daemon.log    # tail-friendly mirror of unified log
+sudo tail -n 100 /var/log/goat-client/goat-clientd.stderr.log /var/log/goat-client/goat-clientd.stdout.log
 ```
 
 If `launchctl print` says `state = exited`, the daemon crashed at startup; the exit reason is in the unified log. The most common cause on first install is a permissions race against the launchd plist — `sudo launchctl kickstart -k system/io.dlf-dds.goat-clientd` re-launches and usually clears it. <!-- oss-allow: existing app identifier -->
 
-### Windows (Service Control Manager)
+### Windows
+
+`goat-clientd` does not currently implement a Windows Service Control Manager (SCM) handler. On the WiX MSI, `Start-Service goat-clientd` and the installer's service start fail with SCM timeout (error 1053), and the NSIS `.exe` installer does not register a Windows service (see [README → Install a desktop package](../README.md#install-a-desktop-package)). Run `goat-clientd.exe` directly from an elevated shell with `--trust-roots` and `--bundle` instead:
 
 ```powershell
-Get-Service goat-clientd | Format-List *
-Get-WinEvent -ProviderName goat-clientd -MaxEvents 50
-Get-Content "$env:ProgramData\goat-client\logs\daemon.log" -Tail 100
+& "$env:ProgramFiles\goat-client\goat-clientd.exe" `
+  --trust-roots="$env:ProgramData\goat-client\trust-roots.pem" `
+  --bundle="$env:ProgramData\goat-client\bundle.cbor" `
+  --config="$env:ProgramData\goat-client\config.toml"
 ```
 
-If the service is `Stopped` and won't `Start-Service`, it's almost always a missing `wintun.dll` (vendored next to `goat-clientd.exe` by the MSI) or AV/EDR holding the binary. Re-run the installer; if AV is the cause, allow-list `goat-clientd.exe` and `goat-client.exe` under `%ProgramFiles%\goat-client\`.
+If `goat-clientd.exe` exits immediately or fails to open the tunnel, check for a missing `wintun.dll` (vendored next to `goat-clientd.exe` by the installer) or AV/EDR holding the binary. Re-run the installer; if AV is the cause, allow-list `goat-clientd.exe` and `goat-client.exe` under `%ProgramFiles%\goat-client\`.
 
 ## Bundle import rejected
 
@@ -46,7 +53,7 @@ The GUI shows a red banner; the daemon log carries the rejection reason. Three b
 
 ### "trust roots not loaded" / "no trust roots configured"
 
-The daemon couldn't find the offline-CA trust root PEM at startup. Default location:
+The daemon couldn't find the offline-CA trust root PEM at startup. Typical operator / service-unit locations (when passed via `--trust-roots`):
 
 | Platform | Trust roots PEM                                                  |
 |----------|------------------------------------------------------------------|
@@ -54,7 +61,17 @@ The daemon couldn't find the offline-CA trust root PEM at startup. Default locat
 | macOS    | `/Library/Application Support/goat-client/trust-roots.pem`       |
 | Windows  | `%ProgramData%\goat-client\trust-roots.pem`                      |
 
-The packagers ship a build-time-pinned `trust-roots.pem` under those paths. If your operator rotates the offline CA, they'll hand you a new PEM along with the new bundle; replace the file and restart the daemon. The PEM may contain multiple anchors for an overlap window during rotation — see [`internal/trustanchor/`](../internal/trustanchor/) for the supported formats.
+Public packages do not ship a `trust-roots.pem`. Without a parsed
+`--trust-roots` flag (placed before any positional argument), the daemon
+defaults to `trust-roots.pem` in the service account's configuration directory
+([`internal/daemon/paths.go`](../internal/daemon/paths.go)). Install the
+operator-verified ECDSA P-256 PEM file (see
+[README → Desktop enrollment trust](../README.md#desktop-enrollment-trust))
+and restart the daemon. The PEM may contain multiple `PUBLIC KEY` or
+`CERTIFICATE` blocks for an overlap window during CA rotation — see
+[`internal/bundle/trust.go`](../internal/bundle/trust.go). (Embedded anchors
+under [`internal/trustanchor/`](../internal/trustanchor/) apply to mobile
+builds only.)
 
 ### "bundle expired (NotAfter <date>)" / "bundle not yet valid (NotBefore <date>)"
 
@@ -65,7 +82,7 @@ The bundle's validity window doesn't include the current system clock. Two cause
 
 ### "signature verification failed" / "unknown CA" / "bundle malformed"
 
-Either the bundle was tampered with in transit (treat as suspicious — verify the SHA256 with your operator over an out-of-band channel before re-importing) or the bundle was signed by a CA whose public key is not pinned in this build. The pinned keys are listed in [`internal/trustanchor/anchors.yaml`](../internal/trustanchor/anchors.yaml); a public build pins none, so it accepts no signed bundle until a deployment adds its CA keys and rebuilds.
+Either the bundle was tampered with in transit (treat as suspicious — verify the SHA256 with your operator over an out-of-band channel before re-importing) or the bundle was signed by a CA whose public key is not trusted by this installation. On desktop, verify the operator's `trust-roots.pem` file (see [README → Desktop enrollment trust](../README.md#desktop-enrollment-trust)); on mobile builds, the pinned keys come from [`internal/trustanchor/anchors.yaml`](../internal/trustanchor/anchors.yaml) (a public build pins none until a deployment adds its CA keys and rebuilds).
 
 ## Tunnel up but DNS broken
 
@@ -92,15 +109,23 @@ Per-platform DNS adapters (systemd-resolved / scutil / NRPT) shipped live in **v
 
 ## GUI launches but says "daemon unavailable"
 
-The GUI couldn't reach the daemon over local IPC. Check the daemon is actually running ([daemon won't start](#daemon-wont-start) above), then check the IPC endpoint exists:
+The GUI couldn't reach the daemon over local IPC. Check the daemon is actually running ([daemon won't start](#daemon-wont-start) above), then check the IPC endpoint exists.
 
-| Platform | IPC endpoint                                |
-|----------|---------------------------------------------|
-| Linux    | `/run/goat-client/ipc.sock` (unix socket)   |
-| macOS    | `/var/run/goat-client/ipc.sock` (unix socket) |
-| Windows  | `\\.\pipe\goat-client` (named pipe)         |
+Packaged unit/manifest endpoints vs. binary defaults:
 
-On Linux/macOS, the GUI runs as the unprivileged user; the socket should be group-readable by `goat-client` (Linux) or world-readable (macOS, with the daemon doing peer-uid auth on writes). If a local edit changed the socket permissions, the install's default systemd unit / launchd plist restores them on restart.
+| Platform | Packaged unit / manifest path | Binary default (`goat-clientd` / `goat-client`) |
+|----------|-------------------------------|-------------------------------------------------|
+| Linux    | `/run/goat-client/ipc.sock` (systemd units) | `$XDG_RUNTIME_DIR/goat-clientd.sock` (or `~/.goat-client/goat-clientd.sock`, `/tmp/goat-clientd.sock`) / `unix:///var/run/goat-clientd.sock` |
+| macOS    | `/var/run/goat-client/ipc.sock` (plist uses unrecognized `--ipc-socket` flag) | `$XDG_RUNTIME_DIR/goat-clientd.sock` (or `~/.goat-client/goat-clientd.sock`, `/tmp/goat-clientd.sock`) / `unix:///var/run/goat-clientd.sock` |
+| Windows  | `\\.\pipe\goat-client` (`goat-client.wxs` puts `run` first, so `--ipc-pipe` is not parsed) | `\\.\pipe\goat-clientd` / `\\.\pipe\goat-clientd` |
+
+On Linux and macOS, `goat-clientd` creates the Unix socket with mode
+`0600` (owner-only) and enforces peer-UID matching for mutating IPC
+methods. A desktop session running under a different account than the
+service (`goat-client` on Linux, `root` on macOS) cannot open the socket,
+and the packaged launcher dials `unix:///var/run/goat-clientd.sock` by
+default. See
+[README → Desktop connection on Linux and macOS](../README.md#desktop-connection-on-linux-and-macos).
 
 ## "Apple Developer ID can't be verified" / SmartScreen warning
 
@@ -113,26 +138,48 @@ These warnings will stop once the signing certs are procured and wired into `rel
 
 ## Resetting state
 
-Last resort. Kills the bundle, takes the tunnel down, and reverts to a fresh-install state.
+A reset disconnects the tunnel and deletes **all stored profiles**.
+To renew one profile, [replace its bundle](quickstart.md#replace-a-bundle) instead.
 
-```bash
-# Linux
-sudo systemctl stop goat-clientd
-sudo rm -f /var/lib/goat-client/bundle.cbor
-sudo systemctl start goat-clientd
+Confirm the daemon's account and the full path to its bundle file
+(usually `bundle.cbor`). Check the effective `--bundle` argument or the
+[account default](../internal/daemon/paths.go). The [profile store](../internal/daemon/daemon.go)
+uses the same directory. Stop if you cannot confirm the path or if
+another daemon shares it.
 
-# macOS
-sudo launchctl bootout system/io.dlf-dds.goat-clientd  # oss-allow: existing app identifier
-sudo rm -f "/Library/Application Support/goat-client/bundle.cbor"
-sudo launchctl bootstrap system /Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist  # oss-allow: existing app identifier
+### Stop the daemon
 
-# Windows (PowerShell, elevated)
-Stop-Service goat-clientd
-Remove-Item "$env:ProgramData\goat-client\bundle.cbor" -ErrorAction SilentlyContinue
-Start-Service goat-clientd
-```
+Use the stop procedure for your installation. Then confirm that no
+`goat-clientd` process still uses the store. If the stop fails or you
+cannot verify the result, **leave all files in place**.
 
-Re-import the bundle from step 3 of the [quickstart](quickstart.md#3-end-user-imports-the-bundle).
+| Installation | Stop and verify |
+|---|---|
+| Linux desktop | `sudo systemctl stop goat-clientd && systemctl show goat-clientd --property=ActiveState --value` must print `inactive`. |
+| Linux headless | `sudo systemctl stop goat-clientd-headless && systemctl show goat-clientd-headless --property=ActiveState --value` must print `inactive`. |
+| macOS LaunchDaemon | Run `sudo launchctl bootout system/io.dlf-dds.goat-clientd`. After it succeeds, confirm in Activity Monitor that `goat-clientd` has exited. | <!-- oss-allow: existing app identifier -->
+| Windows | Stop `goat-clientd.exe` in its elevated console or through the distributor's service wrapper. Confirm in Task Manager that the process has exited. |
+
+### Clear the store and restart
+
+1. After you verify the stop, remove only these items from the confirmed directory, if present.
+   - The bundle file
+   - `active.json`
+   - The `profiles` directory and all its contents
+
+   Keep the parent directory, `trust-roots.pem` and `config.toml` intact.
+2. If any removal fails, leave the daemon stopped and contact your operator.
+3. Restart the same daemon.
+
+   | Installation | Start |
+   |---|---|
+   | Linux desktop | `sudo systemctl start goat-clientd` |
+   | Linux headless | `sudo systemctl start goat-clientd-headless` |
+   | macOS LaunchDaemon | `sudo launchctl bootstrap system /Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist` | <!-- oss-allow: existing app identifier -->
+   | Windows | Restart the elevated process with its original arguments or use the distributor's service wrapper. |
+
+4. Confirm the daemon responds to [a status request](cli.md#status) on its configured socket or named pipe.
+5. [Import a valid bundle](quickstart.md#3-end-user-imports-the-bundle).
 
 ## Filing an issue
 
