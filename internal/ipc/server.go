@@ -23,20 +23,8 @@ type Server struct {
 	wg     sync.WaitGroup
 }
 
-// NewServer creates a Server using the legacy bare trustedUid
-// convention (passing 0 disables uid enforcement for tests). Production
-// callers should use NewServerWithPolicy so UID 0 (root) is not treated
-// as allow-all.
-func NewServer(h Handler, trustedUid uint32) *Server {
-	return NewServerWithPolicy(h, AuthPolicy{
-		AllowAll:   trustedUid == 0,
-		TrustedUID: trustedUid,
-	})
-}
-
-// NewServerWithPolicy creates a Server with an explicit peer
-// authorization policy.
-func NewServerWithPolicy(h Handler, policy AuthPolicy) *Server {
+// NewServer creates a Server with an explicit peer authorization policy.
+func NewServer(h Handler, policy AuthPolicy) *Server {
 	return &Server{handler: h, policy: policy}
 }
 
@@ -77,7 +65,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 				log.Printf("ipc: peer creds lookup failed: %v", err)
 				return
 			}
-			d := NewDispatcherWithPolicy(s.handler, creds, s.policy)
+			d := NewDispatcher(s.handler, creds, s.policy)
 			if err := d.Serve(ctx, conn, conn); err != nil {
 				log.Printf("ipc: dispatcher exited: %v", err)
 			}

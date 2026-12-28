@@ -221,7 +221,8 @@ func (p *profilesPane) switchToSelected() {
 }
 
 func (p *profilesPane) replaceSelected() {
-	if _, ok := p.selectedProfile(); !ok || p.win == nil {
+	prof, ok := p.selectedProfile()
+	if !ok || p.win == nil {
 		return
 	}
 	d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
@@ -238,7 +239,7 @@ func (p *profilesPane) replaceSelected() {
 			dialog.ShowError(fmt.Errorf("read bundle: %w", err), p.win)
 			return
 		}
-		p.replaceSelectedWithBytes(raw)
+		p.replaceProfileWithBytes(prof, raw)
 	}, p.win)
 	if home, err := os.UserHomeDir(); err == nil {
 		if uri, err := storage.ListerForURI(storage.NewFileURI(home)); err == nil {
@@ -248,15 +249,11 @@ func (p *profilesPane) replaceSelected() {
 	d.Show()
 }
 
-// replaceSelectedWithBytes replaces the currently-selected profile's
-// bundle in place without activating or connecting it. Exposed as a
-// package-private method so tests can exercise the replacement flow
-// without a native file-open dialog.
-func (p *profilesPane) replaceSelectedWithBytes(raw []byte) {
-	prof, ok := p.selectedProfile()
-	if !ok {
-		return
-	}
+// replaceProfileWithBytes replaces prof's bundle in place without
+// activating or connecting it. The caller captures prof before opening
+// the file picker so a background list refresh cannot redirect the
+// replacement onto a different profile.
+func (p *profilesPane) replaceProfileWithBytes(prof ipc.ProfileInfo, raw []byte) {
 	if _, err := bundle.Preview(raw); err != nil {
 		p.status.SetText("Invalid bundle: " + err.Error())
 		if p.win != nil {
@@ -285,7 +282,6 @@ func (p *profilesPane) replaceSelectedWithBytes(raw []byte) {
 		defer cancel()
 		_, err := p.client.AddProfile(ctx, ipc.AddProfileRequest{
 			Name:        prof.Name,
-			Mode:        prof.Mode,
 			BundleBytes: raw,
 			Replace:     true,
 			SetActive:   false,

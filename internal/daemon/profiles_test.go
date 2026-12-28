@@ -571,3 +571,69 @@ func TestReplaceActiveProfileUpdatesInMemoryBundle(t *testing.T) {
 		t.Fatalf("Connect after active renewal: %v", err)
 	}
 }
+
+func TestSetModeSkipsBringUpOnExpiredActiveBundle(t *testing.T) {
+	valid := mintTestBundle(t, true, "http://mgmt.example.invalid")
+	exp := mintExpiredTestBundleWithRoots(t, valid.roots)
+	ft := newFakeTunnel()
+	dir := t.TempDir()
+	var createdMesh innermesh.Mesh
+	d, err := New(Config{
+		BundlePath:        filepath.Join(dir, "bundle.cbor"),
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        valid.roots,
+		InitialMode:       mode.WGCP0Only,
+		InnerMeshFactory: func() innermesh.Mesh {
+			m := innermesh.NewFake()
+			createdMesh = m
+			return m
+		},
+		TunnelFactory: func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.WGCP0Only),
+		BundleBytes: valid.bytes,
+	}); err != nil {
+		t.Fatalf("AddProfile: %v", err)
+	}
+	if _, err := d.store.SetActive("alpha"); err != nil {
+		t.Fatalf("SetActive: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "alpha.cbor"), exp.bytes, 0o600); err != nil {
+		t.Fatalf("overwrite expired bundle: %v", err)
+	}
+	if err := d.LoadPersistedBundle(); err != nil {
+		t.Fatalf("LoadPersistedBundle: %v", err)
+	}
+
+	if _, err := d.SetMode(ctx, ipc.SetModeRequest{Mode: string(mode.Combined)}); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if ft.connectCalls != 0 {
+		t.Errorf("tunnel.Connect called %d times on expired bundle, want 0", ft.connectCalls)
+	}
+	if createdMesh == nil {
+		t.Fatal("expected mesh instance to be constructed on transition to combined")
+	}
+	if st := createdMesh.State(); st != innermesh.StateClosed {
+		t.Errorf("mesh state = %v after SetMode with expired bundle, want closed", st)
+	}
+	status, err := d.GetStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if status.State == ipc.WireStateConnected {
+		t.Errorf("daemon status.State = %q, want not connected", status.State)
+	}
+	if status.InnerMesh != nil && status.InnerMesh.State == ipc.WireStateConnected {
+		t.Errorf("daemon InnerMesh.State = %q, want not connected", status.InnerMesh.State)
+	}
+}

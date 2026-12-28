@@ -55,20 +55,8 @@ type Dispatcher struct {
 }
 
 // NewDispatcher binds a Handler to a peer-authenticated connection
-// using the legacy bare trustedUid convention (trustedUid == 0 disables
-// enforcement for tests). Production callers should use
-// NewDispatcherWithPolicy so UID 0 (root) is never conflated with
-// allow-all.
-func NewDispatcher(h Handler, creds PeerCreds, trustedUid uint32) *Dispatcher {
-	return NewDispatcherWithPolicy(h, creds, AuthPolicy{
-		AllowAll:   trustedUid == 0,
-		TrustedUID: trustedUid,
-	})
-}
-
-// NewDispatcherWithPolicy binds a Handler to a peer-authenticated
-// connection using an explicit AuthPolicy.
-func NewDispatcherWithPolicy(h Handler, creds PeerCreds, policy AuthPolicy) *Dispatcher {
+// using an explicit AuthPolicy.
+func NewDispatcher(h Handler, creds PeerCreds, policy AuthPolicy) *Dispatcher {
 	return &Dispatcher{h: h, creds: creds, policy: policy}
 }
 

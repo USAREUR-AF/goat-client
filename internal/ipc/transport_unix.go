@@ -49,7 +49,11 @@ func ListenWithOptions(socketPath string, opts ListenOptions) (net.Listener, err
 
 	dirMode := os.FileMode(0o700)
 	if hasGroup {
-		dirMode = 0o750
+		// Match systemd RuntimeDirectoryMode=0755 and the macOS postinstall
+		// script so group peers can traverse a recreated socket directory
+		// even when the parent directory's group differs (e.g. /var/run on
+		// macOS is root:daemon). The 0660 socket enforces access control.
+		dirMode = 0o755
 	}
 	if err := os.MkdirAll(filepath.Dir(socketPath), dirMode); err != nil {
 		return nil, fmt.Errorf("mkdir socket dir: %w", err)

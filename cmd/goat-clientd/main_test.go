@@ -72,10 +72,10 @@ func extractSystemdExecArgs(t *testing.T, content string) []string {
 func TestPackagedSystemdUnitsValid(t *testing.T) {
 	root := repoRoot(t)
 	units := []struct {
-		relPath           string
-		wantSocket        string
-		wantSocketGroup   string
-		wantHeadless      bool
+		relPath         string
+		wantSocket      string
+		wantSocketGroup string
+		wantHeadless    bool
 	}{
 		{
 			relPath:         "packaging/deb/systemd/goat-clientd.service",

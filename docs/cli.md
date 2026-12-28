@@ -200,11 +200,11 @@ for the per-platform bundle paths.
 ## Talking to a non-default daemon
 
 Every subcommand accepts `--daemon-addr` to point at a daemon that isn't on
-the CLI's default address (for example, the packaged Linux unit socket or a
-custom `--socket` path).
+the CLI's default address (for example, a daemon started with a custom
+`--socket` path).
 
 ```bash
-sudo -u goat-client goat-client status --daemon-addr unix:///run/goat-client/ipc.sock
+goat-client status --daemon-addr unix:///tmp/goat-client-dev.sock
 ```
 
 Built-in default IPC endpoints:

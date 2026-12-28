@@ -45,11 +45,11 @@ func Listen(pipePath string) (net.Listener, error) {
 // implements `Pid()` for the peer process; we map that pid to the
 // process's owning sid → uid in a future phase (the goat-client uid
 // model on Windows is a placeholder — there is no uid; the SDDL above
-// is what enforces access). For now we return the daemon's own pid +
-// uid 0 so the dispatcher's "trustedUid==0 means any local peer" path
-// applies. This is acceptable because the SDDL already restricts the
-// pipe to the owning user — the IPC layer's uid check would be
-// redundant.
+// is what enforces access). For now we return zeroed credentials and the
+// Windows daemon configures AuthPolicy.AllowAll so mutating calls pass
+// the dispatcher check. This is acceptable because the SDDL already
+// restricts the pipe to the owning user — the IPC layer's uid check
+// would be redundant.
 func peerCreds(conn net.Conn) (PeerCreds, error) {
 	// go-winio's PipeConn type carries the peer pid via its `Pid()`
 	// method, but that requires a type assertion against the unexported

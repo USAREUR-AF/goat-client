@@ -182,14 +182,18 @@ func TestProfilesPane_ReplaceInactiveInvokesIPCWithoutSwitching(t *testing.T) {
 		t.Fatal("replaceBtn should be enabled for an inactive selection")
 	}
 
+	target, ok := p.selectedProfile()
+	if !ok {
+		t.Fatal("expected a selected profile")
+	}
 	raw := makeTestBundle(t)
 	done := make(chan struct{}, 1)
 	p.refreshDoneForTest = done
-	p.replaceSelectedWithBytes(raw)
+	p.replaceProfileWithBytes(target, raw)
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("replaceSelectedWithBytes did not complete within 2s")
+		t.Fatal("replaceProfileWithBytes did not complete within 2s")
 	}
 
 	fc.mu.Lock()
@@ -201,11 +205,72 @@ func TestProfilesPane_ReplaceInactiveInvokesIPCWithoutSwitching(t *testing.T) {
 		t.Fatalf("addProfileCalls len = %d, want 1", len(fc.addProfileCalls))
 	}
 	got := fc.addProfileCalls[0]
-	if got.Name != "Vega Dev" || got.Mode != "netbird-only" || !got.Replace || got.SetActive {
-		t.Errorf("AddProfileRequest = %+v, want Name=Vega Dev Mode=netbird-only Replace=true SetActive=false", got)
+	if got.Name != "Vega Dev" || got.Mode != "" || !got.Replace || got.SetActive {
+		t.Errorf("AddProfileRequest = %+v, want Name=Vega Dev Mode=\"\" Replace=true SetActive=false", got)
 	}
 	if len(got.BundleBytes) != len(raw) {
 		t.Errorf("BundleBytes len = %d, want %d", len(got.BundleBytes), len(raw))
+	}
+}
+
+func TestProfilesPane_ReplaceTargetsCapturedProfileAcrossRefresh(t *testing.T) {
+	app := test.NewTempApp(t)
+	fc := newFakeClient()
+	seedProfiles(fc)
+	fc.addProfileReply = &ipc.ProfileInfo{Name: "Vega Dev", Slug: "vega-dev", Mode: "netbird-only", Active: false}
+	w := app.NewWindow("test")
+	t.Cleanup(w.Close)
+
+	p := newProfilesPane(fc)
+	p.SetWindow(w)
+	_ = p.Content()
+	p.Refresh()
+	p.selectedIdx = 1 // inactive Vega Dev
+	p.updateButtonState()
+
+	target, ok := p.selectedProfile()
+	if !ok || target.Name != "Vega Dev" {
+		t.Fatalf("selectedProfile() = (%+v, %v), want Vega Dev", target, ok)
+	}
+
+	// Insert a profile that sorts before Vega Dev while the picker would be open.
+	now := time.Date(2026, 5, 21, 10, 0, 0, 0, time.UTC)
+	fc.mu.Lock()
+	fc.profiles = append([]ipc.ProfileInfo{
+		{Name: "Alpha Lab", Slug: "alpha-lab", Mode: "wg-cp0-only", Site: "lab-a", ExpiresAt: now.AddDate(1, 0, 0), Active: false},
+	}, fc.profiles...)
+	fc.mu.Unlock()
+	p.Refresh()
+
+	// Confirm the list index now points at a different profile.
+	if shifted, ok := p.selectedProfile(); !ok || shifted.Name == target.Name {
+		t.Fatalf("expected selected index to shift after Refresh; got (%+v, %v)", shifted, ok)
+	}
+
+	raw := makeTestBundle(t)
+	done := make(chan struct{}, 1)
+	p.refreshDoneForTest = done
+	p.replaceProfileWithBytes(target, raw)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceProfileWithBytes did not complete within 2s")
+	}
+
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if len(fc.addProfileCalls) != 1 {
+		t.Fatalf("addProfileCalls len = %d, want 1", len(fc.addProfileCalls))
+	}
+	got := fc.addProfileCalls[0]
+	if got.Name != "Vega Dev" {
+		t.Errorf("AddProfileRequest.Name = %q, want %q", got.Name, "Vega Dev")
+	}
+	if got.Mode != "" {
+		t.Errorf("AddProfileRequest.Mode = %q, want empty so daemon preserves stored mode", got.Mode)
+	}
+	if !got.Replace || got.SetActive {
+		t.Errorf("AddProfileRequest Replace=%v SetActive=%v, want true/false", got.Replace, got.SetActive)
 	}
 }
 
@@ -224,13 +289,17 @@ func TestProfilesPane_ReplaceSurfacesError(t *testing.T) {
 	p.selectedIdx = 1
 	p.updateButtonState()
 
+	target, ok := p.selectedProfile()
+	if !ok {
+		t.Fatal("expected a selected profile")
+	}
 	done := make(chan struct{}, 1)
 	p.refreshDoneForTest = done
-	p.replaceSelectedWithBytes(makeTestBundle(t))
+	p.replaceProfileWithBytes(target, makeTestBundle(t))
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("replaceSelectedWithBytes did not complete within 2s")
+		t.Fatal("replaceProfileWithBytes did not complete within 2s")
 	}
 	if !strings.Contains(p.status.Text, "bundle expired") {
 		t.Errorf("status.Text = %q, want substring %q", p.status.Text, "bundle expired")
@@ -254,13 +323,17 @@ func TestProfilesPane_ReplaceInvalidPreviewDoesNotCallIPC(t *testing.T) {
 	p.selectedIdx = 1
 	p.updateButtonState()
 
+	target, ok := p.selectedProfile()
+	if !ok {
+		t.Fatal("expected a selected profile")
+	}
 	done := make(chan struct{}, 1)
 	p.refreshDoneForTest = done
-	p.replaceSelectedWithBytes([]byte{0x01, 0x02, 0x03})
+	p.replaceProfileWithBytes(target, []byte{0x01, 0x02, 0x03})
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("replaceSelectedWithBytes did not signal done on invalid preview")
+		t.Fatal("replaceProfileWithBytes did not signal done on invalid preview")
 	}
 	fc.mu.Lock()
 	defer fc.mu.Unlock()

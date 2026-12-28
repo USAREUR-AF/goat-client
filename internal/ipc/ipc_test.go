@@ -165,9 +165,9 @@ func startServer(t *testing.T, h Handler) (string, *Server) {
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
-	// trustedUid=0 means accept any local peer in the test (unit tests
-	// don't have multiple uids).
-	srv := NewServer(h, 0)
+	// AllowAll=true accepts any local peer in the test (unit tests don't
+	// have multiple uids).
+	srv := NewServer(h, AuthPolicy{AllowAll: true})
 	go func() {
 		_ = srv.Serve(context.Background(), ln)
 	}()
@@ -350,7 +350,7 @@ func TestV0_2InnerMeshMutatingMethodsRequireAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
-	srv := NewServer(h, 99999) // no local peer matches
+	srv := NewServer(h, AuthPolicy{TrustedUID: 99999}) // no local peer matches
 	go func() { _ = srv.Serve(context.Background(), ln) }()
 	defer srv.Close()
 	conn, _ := Dial(socket)
@@ -393,7 +393,7 @@ func TestUnknownMethod(t *testing.T) {
 }
 
 func TestUnauthorizedMutateRejected(t *testing.T) {
-	// trustedUid=99999 (no local peer matches) — mutating calls fail,
+	// TrustedUID=99999 (no local peer matches) — mutating calls fail,
 	// read-only calls succeed.
 	h := &fakeHandler{}
 	socket := tempSocketPath(t)
@@ -401,7 +401,7 @@ func TestUnauthorizedMutateRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
-	srv := NewServer(h, 99999)
+	srv := NewServer(h, AuthPolicy{TrustedUID: 99999})
 	go func() { _ = srv.Serve(context.Background(), ln) }()
 	defer srv.Close()
 	conn, _ := Dial(socket)
@@ -486,10 +486,61 @@ func TestListenPermissions_OwnerOnlyAndSocketGroup(t *testing.T) {
 	}
 }
 
+func TestListenWithOptions_CreatesMissingSocketDirMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket directory permissions test")
+	}
+	baseDir, err := os.MkdirTemp("/tmp", "goat-ipc-dir-")
+	if err != nil {
+		t.Fatalf("mkdir temp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(baseDir) })
+
+	// Without a group, the newly created parent directory is mode 0700.
+	dirNoGroup := filepath.Join(baseDir, "owner-only")
+	ln1, err := ListenWithOptions(filepath.Join(dirNoGroup, "ipc.sock"), ListenOptions{})
+	if err != nil {
+		t.Fatalf("ListenWithOptions(no group): %v", err)
+	}
+	defer ln1.Close()
+	fi1, err := os.Stat(dirNoGroup)
+	if err != nil {
+		t.Fatalf("stat owner-only dir: %v", err)
+	}
+	if perm := fi1.Mode().Perm(); perm != 0o700 {
+		t.Errorf("owner-only socket dir perm = %04o, want 0700", perm)
+	}
+
+	// With a group, the newly created parent directory is mode 0755 so group
+	// peers can traverse it even if the directory inherits a different parent
+	// group (such as /var/run on macOS).
+	cur, err := user.Current()
+	if err != nil {
+		t.Fatalf("user.Current: %v", err)
+	}
+	grp, err := user.LookupGroupId(cur.Gid)
+	if err != nil {
+		t.Fatalf("LookupGroupId(%s): %v", cur.Gid, err)
+	}
+	dirWithGroup := filepath.Join(baseDir, "group-shared")
+	ln2, err := ListenWithOptions(filepath.Join(dirWithGroup, "ipc.sock"), ListenOptions{Group: grp.Name})
+	if err != nil {
+		t.Fatalf("ListenWithOptions(group %q): %v", grp.Name, err)
+	}
+	defer ln2.Close()
+	fi2, err := os.Stat(dirWithGroup)
+	if err != nil {
+		t.Fatalf("stat group-shared dir: %v", err)
+	}
+	if perm := fi2.Mode().Perm(); perm != 0o755 {
+		t.Errorf("group-shared socket dir perm = %04o, want 0755", perm)
+	}
+}
+
 func TestAuthPolicy_RootTrustedUIDDoesNotAllowAll(t *testing.T) {
 	// Regression test: running as root (TrustedUID=0) with AllowAll=false
 	// must NOT treat UID 0 as "allow any local peer".
-	d := NewDispatcherWithPolicy(&fakeHandler{}, PeerCreds{Uid: 501, Gid: 20}, AuthPolicy{
+	d := NewDispatcher(&fakeHandler{}, PeerCreds{Uid: 501, Gid: 20}, AuthPolicy{
 		AllowAll:   false,
 		TrustedUID: 0,
 		AllowRoot:  true,
@@ -498,7 +549,7 @@ func TestAuthPolicy_RootTrustedUIDDoesNotAllowAll(t *testing.T) {
 		t.Fatal("non-root peer was authorized under TrustedUID=0 with AllowAll=false")
 	}
 
-	rootDisp := NewDispatcherWithPolicy(&fakeHandler{}, PeerCreds{Uid: 0, Gid: 0}, AuthPolicy{
+	rootDisp := NewDispatcher(&fakeHandler{}, PeerCreds{Uid: 0, Gid: 0}, AuthPolicy{
 		AllowAll:   false,
 		TrustedUID: 999,
 		AllowRoot:  true,
@@ -537,7 +588,7 @@ func TestAuthPolicy_GroupMembershipAuthorized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListenWithOptions: %v", err)
 	}
-	srv := NewServerWithPolicy(h, AuthPolicy{
+	srv := NewServer(h, AuthPolicy{
 		AllowAll:      false,
 		TrustedUID:    uint32(uid64) + 10000, // different UID
 		AllowRoot:     true,
@@ -562,7 +613,7 @@ func TestAuthPolicy_GroupMembershipAuthorized(t *testing.T) {
 
 	// Also verify supplementary group lookup path: pass a mismatched primary
 	// GID in PeerCreds so peerInGroup must consult user.LookupId + GroupIds.
-	suppDisp := NewDispatcherWithPolicy(h, PeerCreds{Uid: uint32(uid64), Gid: 999999}, AuthPolicy{
+	suppDisp := NewDispatcher(h, PeerCreds{Uid: uint32(uid64), Gid: 999999}, AuthPolicy{
 		AllowAll:      false,
 		TrustedUID:    uint32(uid64) + 10000,
 		TrustedGID:    uint32(gid64),
@@ -573,7 +624,7 @@ func TestAuthPolicy_GroupMembershipAuthorized(t *testing.T) {
 	}
 
 	// Peer not in TrustedGID must be rejected.
-	deniedDisp := NewDispatcherWithPolicy(h, PeerCreds{Uid: uint32(uid64), Gid: 999999}, AuthPolicy{
+	deniedDisp := NewDispatcher(h, PeerCreds{Uid: uint32(uid64), Gid: 999999}, AuthPolicy{
 		AllowAll:      false,
 		TrustedUID:    uint32(uid64) + 10000,
 		TrustedGID:    999998,

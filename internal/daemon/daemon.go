@@ -123,18 +123,18 @@ type Config struct {
 type Daemon struct {
 	cfg Config
 
-	mu            sync.RWMutex
-	currentMode   mode.Mode
-	currentBundle *bundle.EnrollmentBundle
-	currentSlug   string // active profile slug; "" when no profile loaded
-	manager       TunnelManager
-	mesh          innermesh.Mesh
-	dnsAdapter    tunneldns.Adapter
-	startedAt     time.Time
-	lastConnect   time.Time
-	lastErr       error
-	logTail       []string
-	logIdx        int
+	mu             sync.RWMutex
+	currentMode    mode.Mode
+	currentBundle  *bundle.EnrollmentBundle
+	currentSlug    string // active profile slug; "" when no profile loaded
+	manager        TunnelManager
+	mesh           innermesh.Mesh
+	dnsAdapter     tunneldns.Adapter
+	startedAt      time.Time
+	lastConnect    time.Time
+	lastErr        error
+	logTail        []string
+	logIdx         int
 	meshFactory    func() innermesh.Mesh
 	tunnelFactory  func() TunnelManager
 	store          *profile.Store
@@ -319,7 +319,7 @@ func (d *Daemon) ServeIPC(ctx context.Context) error {
 		TrustedGID:    d.socketGroupGID,
 		HasTrustedGID: d.hasSocketGroup,
 	}
-	server := ipc.NewServerWithPolicy(d, policy)
+	server := ipc.NewServer(d, policy)
 	d.logf("ipc listening on %s", d.cfg.SocketPath)
 	return server.Serve(ctx, ln)
 }
@@ -967,7 +967,10 @@ func (d *Daemon) AddProfile(ctx context.Context, req ipc.AddProfileRequest) (ipc
 		isActive := info.Slug == d.currentSlug
 		d.mu.RUnlock()
 		if isActive {
-			if loaded, err := d.store.Load(info.Slug); err == nil {
+			loaded, err := d.store.Load(info.Slug)
+			if err != nil {
+				d.logf("reload active profile %q after replace: %v", info.Slug, err)
+			} else {
 				d.mu.Lock()
 				d.currentBundle = loaded.Bundle
 				d.mu.Unlock()
