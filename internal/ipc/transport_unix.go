@@ -5,6 +5,7 @@ package ipc
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/user"
@@ -88,6 +89,11 @@ func ListenWithOptions(socketPath string, opts ListenOptions) (net.Listener, err
 			needChown = false
 		}
 		if needChown {
+			// os.Chown takes an int, which is 32 bits wide on some platforms.
+			if targetGID > math.MaxInt32 {
+				_ = ln.Close()
+				return nil, fmt.Errorf("socket group %q: gid %d out of range", opts.Group, targetGID)
+			}
 			if err := os.Chown(socketPath, -1, int(targetGID)); err != nil {
 				_ = ln.Close()
 				return nil, fmt.Errorf("chown socket group %q (gid %d): %w", opts.Group, targetGID, err)
