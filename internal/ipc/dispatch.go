@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/user"
+	"strconv"
 	"sync/atomic"
 )
 
@@ -47,16 +49,27 @@ const (
 // Handler. One Dispatcher per accepted connection — mutex-free because the
 // transport guarantees a single goroutine drives a single connection.
 type Dispatcher struct {
-	h     Handler
-	creds PeerCreds
-	// trustedUid is the uid that may invoke mutating methods. Read-only
-	// methods are allowed for any local peer.
-	trustedUid uint32
+	h      Handler
+	creds  PeerCreds
+	policy AuthPolicy
 }
 
-// NewDispatcher binds a Handler to a peer-authenticated connection.
+// NewDispatcher binds a Handler to a peer-authenticated connection
+// using the legacy bare trustedUid convention (trustedUid == 0 disables
+// enforcement for tests). Production callers should use
+// NewDispatcherWithPolicy so UID 0 (root) is never conflated with
+// allow-all.
 func NewDispatcher(h Handler, creds PeerCreds, trustedUid uint32) *Dispatcher {
-	return &Dispatcher{h: h, creds: creds, trustedUid: trustedUid}
+	return NewDispatcherWithPolicy(h, creds, AuthPolicy{
+		AllowAll:   trustedUid == 0,
+		TrustedUID: trustedUid,
+	})
+}
+
+// NewDispatcherWithPolicy binds a Handler to a peer-authenticated
+// connection using an explicit AuthPolicy.
+func NewDispatcherWithPolicy(h Handler, creds PeerCreds, policy AuthPolicy) *Dispatcher {
+	return &Dispatcher{h: h, creds: creds, policy: policy}
 }
 
 // Serve drains JSON-RPC requests from r, dispatches them to the Handler,
@@ -200,9 +213,43 @@ func (d *Dispatcher) handle(ctx context.Context, req *rpcRequest) rpcResponse {
 }
 
 func (d *Dispatcher) authorizedForMutate() bool {
-	// trustedUid==0 means "any local peer authorized" — we use this only
-	// in tests; production daemons set it to the owning uid.
-	return d.trustedUid == 0 || d.creds.Uid == d.trustedUid
+	if d.policy.AllowAll {
+		return true
+	}
+	if d.creds.Uid == d.policy.TrustedUID {
+		return true
+	}
+	if d.policy.AllowRoot && d.creds.Uid == 0 {
+		return true
+	}
+	if d.policy.HasTrustedGID && peerInGroup(d.creds, d.policy.TrustedGID) {
+		return true
+	}
+	return false
+}
+
+// peerInGroup reports whether creds belongs to gid, checking both the
+// peer's primary GID from socket credentials and its supplementary
+// group memberships from the OS user database.
+func peerInGroup(creds PeerCreds, gid uint32) bool {
+	if creds.Gid == gid {
+		return true
+	}
+	u, err := user.LookupId(strconv.FormatUint(uint64(creds.Uid), 10))
+	if err != nil {
+		return false
+	}
+	gids, err := u.GroupIds()
+	if err != nil {
+		return false
+	}
+	want := strconv.FormatUint(uint64(gid), 10)
+	for _, g := range gids {
+		if g == want {
+			return true
+		}
+	}
+	return false
 }
 
 func isMutating(m Method) bool {

@@ -13,19 +13,24 @@ import (
 	"time"
 )
 
-// DefaultAddr returns the platform-conventional daemon address. Workers
-// can override via flag/env.
+// DefaultAddr returns the platform-conventional daemon address matching
+// the packaged system services. Callers can override via --daemon-addr.
 //
-//   - Linux/macOS: a Unix-domain-socket URL.
-//   - Windows: a `\\.\pipe\goat-clientd` named pipe.
+//   - Linux:   unix:///run/goat-client/ipc.sock (systemd RuntimeDirectory)
+//   - macOS:   unix:///var/run/goat-client/ipc.sock (LaunchDaemon)
+//   - Windows: \\.\pipe\goat-clientd
 //
 // The "stub://" scheme returns the in-process stub Client (used during
 // GUI development before a goat-clientd is running).
 func DefaultAddr() string {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return `\\.\pipe\goat-clientd`
+	case "linux":
+		return "unix:///run/goat-client/ipc.sock"
+	default:
+		return "unix:///var/run/goat-client/ipc.sock"
 	}
-	return "unix:///var/run/goat-clientd.sock"
 }
 
 // NewClient returns the Client implementation appropriate for `addr`.

@@ -9,6 +9,17 @@ import (
 	"github.com/Microsoft/go-winio"
 )
 
+// LookupGroupGID is not supported on Windows (named pipes use SDDL).
+func LookupGroupGID(name string) (uint32, error) {
+	return 0, fmt.Errorf("socket group %q is not supported on windows", name)
+}
+
+// ListenWithOptions delegates to Listen on Windows, where named-pipe
+// SDDL governs access.
+func ListenWithOptions(pipePath string, _ ListenOptions) (net.Listener, error) {
+	return Listen(pipePath)
+}
+
 // Listen creates a Windows named-pipe listener at the given path
 // (typically `\\.\pipe\goat-clientd`). The pipe ACL allows the current
 // user only — Authenticated Users do not get access — which mirrors the

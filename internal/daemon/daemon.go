@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -71,13 +72,20 @@ type Config struct {
 	// name the IPC server listens on.
 	SocketPath string
 
+	// SocketGroup, when non-empty on Unix, assigns the IPC socket's
+	// group to this OS group with mode 0660 and authorizes group
+	// members to invoke mutating IPC methods. Empty keeps mode 0600
+	// (owner-only).
+	SocketGroup string
+
 	// TrustRoots is the offline-CA pubkey set the daemon verifies
 	// inbound bundles against. Empty TrustRoots fails-closed: every
 	// importBundle returns ErrNoTrustRoots.
 	TrustRoots *bundle.TrustRoots
 
-	// TrustedUid is the uid permitted to invoke mutating IPC methods.
-	// Pass os.Getuid(); zero means accept any local peer (test-only).
+	// TrustedUid is the uid permitted to invoke mutating IPC methods
+	// (typically os.Getuid()). UID 0 (root) on Unix is always trusted
+	// and is NOT treated as allow-all.
 	TrustedUid uint32
 
 	// LogTailSize bounds the in-memory diagnostic log buffer.
@@ -127,9 +135,11 @@ type Daemon struct {
 	lastErr       error
 	logTail       []string
 	logIdx        int
-	meshFactory   func() innermesh.Mesh
-	tunnelFactory func() TunnelManager
-	store         *profile.Store
+	meshFactory    func() innermesh.Mesh
+	tunnelFactory  func() TunnelManager
+	store          *profile.Store
+	socketGroupGID uint32
+	hasSocketGroup bool
 }
 
 // New constructs a Daemon. Side-effect-free until LoadPersistedBundle /
@@ -143,6 +153,16 @@ func New(cfg Config) (*Daemon, error) {
 	}
 	if cfg.LogTailSize <= 0 {
 		cfg.LogTailSize = 256
+	}
+	var socketGroupGID uint32
+	var hasSocketGroup bool
+	if cfg.SocketGroup != "" {
+		gid, err := ipc.LookupGroupGID(cfg.SocketGroup)
+		if err != nil {
+			return nil, fmt.Errorf("daemon: %w", err)
+		}
+		socketGroupGID = gid
+		hasSocketGroup = true
 	}
 	dnsAdapter, err := tunneldns.New()
 	if err != nil {
@@ -192,15 +212,17 @@ func New(cfg Config) (*Daemon, error) {
 	}
 
 	d := &Daemon{
-		cfg:           cfg,
-		currentMode:   resolved,
-		manager:       tunnelFactory(),
-		dnsAdapter:    dnsAdapter,
-		startedAt:     time.Now(),
-		logTail:       make([]string, cfg.LogTailSize),
-		meshFactory:   meshFactory,
-		tunnelFactory: tunnelFactory,
-		store:         store,
+		cfg:            cfg,
+		currentMode:    resolved,
+		manager:        tunnelFactory(),
+		dnsAdapter:     dnsAdapter,
+		startedAt:      time.Now(),
+		logTail:        make([]string, cfg.LogTailSize),
+		meshFactory:    meshFactory,
+		tunnelFactory:  tunnelFactory,
+		store:          store,
+		socketGroupGID: socketGroupGID,
+		hasSocketGroup: hasSocketGroup,
 	}
 	if resolved.IncludesNetbird() {
 		d.mesh = meshFactory()
@@ -283,12 +305,21 @@ func (d *Daemon) adoptProfile(slug string, p *profile.Profile) {
 
 // ServeIPC binds the IPC listener and serves until ctx is cancelled.
 func (d *Daemon) ServeIPC(ctx context.Context) error {
-	ln, err := ipc.Listen(d.cfg.SocketPath)
+	ln, err := ipc.ListenWithOptions(d.cfg.SocketPath, ipc.ListenOptions{
+		Group: d.cfg.SocketGroup,
+	})
 	if err != nil {
 		return fmt.Errorf("ipc listen: %w", err)
 	}
 	defer ln.Close()
-	server := ipc.NewServer(d, d.cfg.TrustedUid)
+	policy := ipc.AuthPolicy{
+		AllowAll:      runtime.GOOS == "windows",
+		TrustedUID:    d.cfg.TrustedUid,
+		AllowRoot:     runtime.GOOS != "windows",
+		TrustedGID:    d.socketGroupGID,
+		HasTrustedGID: d.hasSocketGroup,
+	}
+	server := ipc.NewServerWithPolicy(d, policy)
 	d.logf("ipc listening on %s", d.cfg.SocketPath)
 	return server.Serve(ctx, ln)
 }
@@ -542,29 +573,38 @@ func (d *Daemon) SetMode(ctx context.Context, req ipc.SetModeRequest) (ipc.SetMo
 	}
 
 	// Bring up the new mode's subsystems (best-effort; per-leg errors are
-	// surfaced via Diagnostics rather than failing setMode).
-	if newMode.IncludesWGCP0() {
-		d.mu.RLock()
-		b := d.currentBundle
-		d.mu.RUnlock()
-		if b != nil {
-			if cfg, err := tunnel.FromBundle(b); err == nil {
-				if err := d.manager.Configure(cfg); err != nil {
-					d.logf("setMode wg-cp0 configure: %v", err)
-				}
-				if err := d.manager.Connect(ctx); err != nil {
-					d.logf("setMode wg-cp0 up: %v", err)
-				}
+	// surfaced via Diagnostics rather than failing setMode). Skip bring-up
+	// when the active bundle has expired so mode switches never connect
+	// with expired credentials.
+	d.mu.RLock()
+	activeBundle := d.currentBundle
+	d.mu.RUnlock()
+	bundleValid := activeBundle != nil
+	if activeBundle != nil {
+		if expErr := activeBundle.CheckExpiry(time.Now()); expErr != nil {
+			bundleValid = false
+			d.mu.Lock()
+			d.lastErr = expErr
+			d.mu.Unlock()
+			d.logf("setMode skipping bring-up: %v", expErr)
+		}
+	}
+	if newMode.IncludesWGCP0() && bundleValid {
+		if cfg, err := tunnel.FromBundle(activeBundle); err == nil {
+			if err := d.manager.Configure(cfg); err != nil {
+				d.logf("setMode wg-cp0 configure: %v", err)
+			}
+			if err := d.manager.Connect(ctx); err != nil {
+				d.logf("setMode wg-cp0 up: %v", err)
 			}
 		}
 	}
-	if newMode.IncludesNetbird() {
+	if newMode.IncludesNetbird() && bundleValid {
 		d.mu.RLock()
-		b := d.currentBundle
 		mesh := d.mesh
 		d.mu.RUnlock()
-		if mesh != nil && b != nil {
-			if err := mesh.Configure(meshConfigFromBundle(b)); err != nil {
+		if mesh != nil {
+			if err := mesh.Configure(meshConfigFromBundle(activeBundle)); err != nil {
 				d.logf("setMode mesh configure: %v", err)
 			}
 			if err := mesh.Connect(ctx); err != nil {
@@ -723,6 +763,12 @@ func (d *Daemon) Connect(ctx context.Context) error {
 	if b == nil {
 		return errors.New("daemon: no bundle loaded — call importBundle first")
 	}
+	if err := b.CheckExpiry(time.Now()); err != nil {
+		d.mu.Lock()
+		d.lastErr = err
+		d.mu.Unlock()
+		return err
+	}
 
 	if currentMode.IncludesWGCP0() {
 		cfg, err := tunnel.FromBundle(b)
@@ -880,9 +926,21 @@ func (d *Daemon) AddProfile(ctx context.Context, req ipc.AddProfileRequest) (ipc
 		}
 		resolvedMode = m
 	} else {
-		d.mu.RLock()
-		resolvedMode = d.currentMode
-		d.mu.RUnlock()
+		// On Replace without an explicit Mode, preserve the existing
+		// profile's stored mode instead of clobbering it with the
+		// daemon's currently-active mode.
+		if req.Replace {
+			if slug := profile.Slugify(req.Name); slug != "" {
+				if existing, err := d.profileInfoBySlug(slug); err == nil && existing.Mode.Valid() {
+					resolvedMode = existing.Mode
+				}
+			}
+		}
+		if resolvedMode == "" {
+			d.mu.RLock()
+			resolvedMode = d.currentMode
+			d.mu.RUnlock()
+		}
 	}
 	info, err := d.store.Add(profile.AddProfileRequest{
 		Name:        req.Name,
@@ -901,6 +959,25 @@ func (d *Daemon) AddProfile(ctx context.Context, req ipc.AddProfileRequest) (ipc
 		}
 		reply.PreviousActive = prev
 		reply.Profile.Active = true
+	} else if req.Replace {
+		// If the caller replaced the currently-active profile's bundle
+		// in place without switching, refresh the in-memory bundle and
+		// tunnel config so the next Connect uses the renewed credentials.
+		d.mu.RLock()
+		isActive := info.Slug == d.currentSlug
+		d.mu.RUnlock()
+		if isActive {
+			if loaded, err := d.store.Load(info.Slug); err == nil {
+				d.mu.Lock()
+				d.currentBundle = loaded.Bundle
+				d.mu.Unlock()
+				if cfg, err := tunnel.FromBundle(loaded.Bundle); err == nil {
+					if err := d.manager.Configure(cfg); err != nil {
+						d.logf("configure tunnel after replace: %v", err)
+					}
+				}
+			}
+		}
 	}
 	return reply, nil
 }
@@ -1012,6 +1089,9 @@ func (d *Daemon) setActiveLocked(ctx context.Context, slug string) (string, erro
 	target, err := d.store.Load(slug)
 	if err != nil {
 		return "", err
+	}
+	if err := target.Bundle.CheckExpiry(time.Now()); err != nil {
+		return "", fmt.Errorf("profile %q: %w", slug, err)
 	}
 
 	d.mu.RLock()

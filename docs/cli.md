@@ -209,17 +209,18 @@ sudo -u goat-client goat-client status --daemon-addr unix:///run/goat-client/ipc
 
 Built-in default IPC endpoints:
 
-| Binary | Linux / macOS | Windows |
-|--------|---------------|---------|
-| `goat-client` (`ipc.DefaultAddr()`) | `unix:///var/run/goat-clientd.sock` | `\\.\pipe\goat-clientd` |
-| `goat-clientd` (`daemon.DefaultSocketPath()`) | `$XDG_RUNTIME_DIR/goat-clientd.sock`, else `~/.goat-client/goat-clientd.sock`, else `/tmp/goat-clientd.sock` | `\\.\pipe\goat-clientd` |
+| Binary | Linux | macOS | Windows |
+|--------|-------|-------|---------|
+| `goat-client` (`ipc.DefaultAddr()`) | `unix:///run/goat-client/ipc.sock` | `unix:///var/run/goat-client/ipc.sock` | `\\.\pipe\goat-clientd` |
+| `goat-clientd` (`daemon.DefaultSocketPath()`) | `$XDG_RUNTIME_DIR/goat-clientd.sock`, else `~/.goat-client/goat-clientd.sock`, else `/tmp/goat-clientd.sock` | `$XDG_RUNTIME_DIR/goat-clientd.sock`, else `~/.goat-client/goat-clientd.sock`, else `/tmp/goat-clientd.sock` | `\\.\pipe\goat-clientd` |
 
 When the daemon listens on a different socket than `goat-client`'s default,
-pass its socket path via `--daemon-addr` and invoke `goat-client` as the
-**same account** that owns the daemon socket — on Linux and macOS,
-`goat-clientd` creates its Unix socket with mode `0600` (owner-only) and
-enforces peer-UID matching for mutating IPC methods, so an unprivileged
-user cannot dial a `root`- or `goat-client`-owned daemon socket.
+pass its socket path via `--daemon-addr`. On Linux and macOS, `goat-clientd`
+creates its Unix socket with mode `0600` (owner-only) by default, or mode
+`0660` owned by the group passed to `--socket-group` (used by the desktop
+packages: `goat-client` on Linux, `admin` on macOS), and enforces peer
+UID/GID authorization on mutating IPC methods. `root` (`sudo`) and the
+daemon's own account are always authorized.
 
 ## Exit codes
 

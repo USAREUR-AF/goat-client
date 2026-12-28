@@ -345,6 +345,9 @@ func (s *Store) Add(req AddProfileRequest) (Info, error) {
 	if err := b.CheckCPDeviceKeypair(); err != nil {
 		return Info{}, err
 	}
+	if err := b.CheckExpiry(time.Now()); err != nil {
+		return Info{}, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

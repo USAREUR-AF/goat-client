@@ -56,19 +56,18 @@ modes at runtime without reinstalling via `goat-client setmode <mode>`.
 
 Start in the repository root on Linux amd64. Install nFPM, `envsubst`
 and the [desktop build prerequisites](../README.md#build-from-source).
-The desktop GUI requires CGO. For desktop DEB and RPM installations,
-check that the target system provides `libGL.so.1` for the GLX backend
-(`libgl1` on Debian and Ubuntu; `mesa-libGL` or `libglvnd-glx` on Fedora
-and RHEL). The desktop DEB declares only `libc6` and the desktop RPM
-declares only `glibc` and `shadow-utils`, so package installation alone
-does not confirm that the GUI can start.
+The desktop GUI requires CGO and loads `libGL.so.1` at runtime; the
+desktop DEB declares `libgl1` and the desktop RPM declares `mesa-libGL`
+so minimal installations pull in the required GLX runtime automatically.
+Headless packages carry no GUI and no OpenGL dependency.
 
-Before deploying a package, check the
-[desktop service flags](../README.md#build-from-source) and configure
-[enrollment trust](../README.md#desktop-enrollment-trust).
-The headless RPM also passes unsupported flags and uses `Type=notify`.
-Install a compatible unit and follow the [headless RPM service checks](../docs/quickstart.md#2-end-user-installs-goat-client)
-before enrollment. The headless DEB uses `Type=simple`.
+Before starting the packaged service, configure
+[enrollment trust](../README.md#desktop-enrollment-trust) at
+`/etc/goat-client/trust-roots.pem`. All Linux systemd units (desktop and
+headless, DEB and RPM) use `Type=simple`, valid `goat-clientd` flags, and
+`SystemCallFilter=@system-service @resources @setuid`. Desktop units pass
+`--socket-group=goat-client` so users in the `goat-client` group can use
+the GUI without running it as the daemon account.
 
 ```sh
 mkdir -p dist/linux_amd64 dist/linux_amd64-headless
@@ -143,30 +142,32 @@ makensis /DARCH=amd64 packaging\msi\installer.nsis
 
 ## Install round-trip checks
 
-Use a clean test machine for each package. Before installation, confirm
-the [trust file](../README.md#desktop-enrollment-trust) and read the
-[desktop prerequisites](../README.md#install-a-desktop-package).
-If a prerequisite is missing, stop the test.
+Use a clean test machine for each package. Before installation, install
+the [trust file](../README.md#desktop-enrollment-trust) at the service's
+configured path.
 
-- **Linux desktop DEB and RPM.** Obtain a compatible unit before installation.
-  After installation, put the approved unit in `/etc/systemd/system/goat-clientd.service`
-  and check local overrides. Run `sudo systemctl daemon-reload && sudo systemctl restart goat-clientd && systemctl is-active goat-clientd`.
-- **Linux headless.** For the RPM, [replace the headless unit, reload systemd and restart the daemon](../docs/quickstart.md#2-end-user-installs-goat-client).
-  For both formats, check `systemctl is-active goat-clientd-headless`.
-- **macOS.** Use a package with a compatible LaunchDaemon. Run
-  `sudo launchctl print system/io.dlf-dds.goat-clientd` and confirm a
-  running `goat-clientd` process. The job can remain registered if startup fails. <!-- oss-allow: existing app identifier -->
+- **Linux desktop DEB and RPM.** Install the package and check
+  `systemctl is-active goat-clientd`. Add the test desktop user to the
+  `goat-client` group (`sudo usermod -aG goat-client <user>`) and confirm
+  `goat-client` launches and reaches `/run/goat-client/ipc.sock`.
+- **Linux headless DEB and RPM.** Install the package and check
+  `systemctl is-active goat-clientd-headless`.
+- **macOS.** Install the `.pkg` from the `.dmg`, run
+  `sudo launchctl print system/io.dlf-dds.goat-clientd`, confirm a running
+  `goat-clientd` process, and verify `/Applications/goat-client.app` (or
+  `goat-client status`) reaches `/var/run/goat-client/ipc.sock` from an
+  `admin` user account. <!-- oss-allow: existing app identifier -->
 - **Windows.** The bundled WiX and NSIS installers cannot start a working
   service with this daemon. Install the distributor's approved package.
   [Start the daemon](../docs/troubleshooting.md#windows) as the distributor directs.
   Confirm that `goat-clientd.exe` stays running.
 
 If any step fails, stop the test. For each platform, run
-[`goat-client status`](../docs/cli.md#status) under the daemon's account.
-Use `--daemon-addr` with the actual socket or named pipe.
-For headless packages, supply a separate client binary. Require a successful
-reply with the expected mode and a tunnel state. If the client cannot
-reach the daemon, the check fails.
+[`goat-client status`](../docs/cli.md#status) from an authorized account
+(`goat-client` group on Linux desktop, `admin` group on macOS, or `sudo` /
+`sudo -u goat-client` on headless Linux). For headless packages, supply a
+separate client binary. Require a successful reply with the expected mode
+and a tunnel state. If the client cannot reach the daemon, the check fails.
 
 After the check, stop the daemon and uninstall the package. Use
 `dpkg -r goat-client` or `dnf remove goat-client` for Linux desktop

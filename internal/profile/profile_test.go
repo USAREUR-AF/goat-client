@@ -551,3 +551,104 @@ func TestStoreMigrateLegacyBundleSkipsWhenAbsent(t *testing.T) {
 		t.Error("Migrate ran on a missing legacy file")
 	}
 }
+
+func (f *testFixture) mintExpiredBundle(t *testing.T, deviceID, site string) []byte {
+	t.Helper()
+	cpPriv := make([]byte, 32)
+	cpPub := make([]byte, 32)
+	nonce := make([]byte, 16)
+	_, _ = rand.Read(cpPriv)
+	_, _ = rand.Read(cpPub)
+	_, _ = rand.Read(nonce)
+	now := time.Now().UTC().Truncate(time.Second)
+	b := &bundle.EnrollmentBundle{
+		Version:            bundle.Version,
+		DeviceID:           deviceID,
+		PeerPubkey:         []byte("0123456789abcdef0123456789abcdef"),
+		ACLGroups:          []string{"workstations"},
+		Site:               site,
+		KnownEndpoints:     []bundle.KnownEndpoint{{Addr: "10.0.0.1:51820", Pubkey: []byte("relaypubkey00000000000000000000aa"), Kind: bundle.KindRelay, MeshAddr: "198.18.0.1"}},
+		IssuedAt:           now.Add(-48 * time.Hour),
+		ActivationDeadline: now.Add(-24 * time.Hour),
+		ExpiresAt:          now.Add(-1 * time.Hour),
+		Nonce:              nonce,
+		CAID:               "test-ca",
+		CPDevicePubkey:     cpPub,
+		CPDevicePrivkey:    cpPriv,
+		CPDeviceAddress:    "198.18.0.99/32",
+	}
+	payload, err := b.Signable()
+	if err != nil {
+		t.Fatalf("signable: %v", err)
+	}
+	digest := sha256.Sum256(payload)
+	sig, err := ecdsa.SignASN1(rand.Reader, f.priv, digest[:])
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	b.Signature = sig
+	wire, err := b.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return wire
+}
+
+func TestStoreAddRejectsExpiredBundle(t *testing.T) {
+	f := newFixture(t)
+	expired := f.mintExpiredBundle(t, "expired-dev", "site-A")
+
+	if _, err := f.store.Add(AddProfileRequest{Name: "default", Mode: mode.Combined, BundleBytes: expired}); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("Add(expired) err = %v, want bundle.ErrExpired", err)
+	}
+	got, err := f.store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("store should remain empty after expired Add; got %+v", got)
+	}
+
+	// Also verify Replace=true rejects an expired bundle without overwriting
+	// an existing valid profile.
+	valid := f.mintBundle(t, "valid-dev", "site-A")
+	if _, err := f.store.Add(AddProfileRequest{Name: "default", Mode: mode.Combined, BundleBytes: valid}); err != nil {
+		t.Fatalf("Add(valid): %v", err)
+	}
+	if _, err := f.store.Add(AddProfileRequest{Name: "default", Mode: mode.Combined, BundleBytes: expired, Replace: true}); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("Add(expired, Replace=true) err = %v, want bundle.ErrExpired", err)
+	}
+	loaded, err := f.store.Load("default")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.Bundle.DeviceID != "valid-dev" {
+		t.Errorf("Replace with expired bundle clobbered valid profile: device=%q", loaded.Bundle.DeviceID)
+	}
+}
+
+func TestStoreMigrateLegacyBundleRejectsExpiredBundle(t *testing.T) {
+	f := newFixture(t)
+	expired := f.mintExpiredBundle(t, "expired-legacy", "legacy-site")
+	legacyPath := filepath.Join(f.dir, "bundle.cbor")
+	if err := writeAtomic(legacyPath, expired, 0o600); err != nil {
+		t.Fatalf("seed expired legacy: %v", err)
+	}
+	slug, migrated, err := f.store.MigrateLegacyBundle(legacyPath, mode.Combined)
+	if !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("MigrateLegacyBundle(expired) err = %v, want bundle.ErrExpired", err)
+	}
+	if migrated || slug != "" {
+		t.Errorf("MigrateLegacyBundle(expired) returned slug=%q migrated=%v, want empty/false", slug, migrated)
+	}
+	got, err := f.store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("store must stay empty after expired legacy migration; got %+v", got)
+	}
+	if active, _ := f.store.Active(); active != "" {
+		t.Errorf("active marker must stay empty; got %q", active)
+	}
+}

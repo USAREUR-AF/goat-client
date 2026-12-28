@@ -2,6 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -305,5 +311,263 @@ func TestRenameDoesNotClobberBundle(t *testing.T) {
 	}
 	if d.currentBundle == nil || d.currentBundle.DeviceID == "" {
 		t.Error("rename wiped currentBundle")
+	}
+}
+
+func mintExpiredTestBundleWithRoots(t *testing.T, roots *bundle.TrustRoots) testBundle {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa generate: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	b := &bundle.EnrollmentBundle{
+		Version:            bundle.Version,
+		DeviceID:           "expired-device",
+		PeerPubkey:         repeatByte('p', 32),
+		ACLGroups:          []string{"test"},
+		Site:               "expired-lab",
+		IssuedAt:           now.Add(-48 * time.Hour),
+		ActivationDeadline: now.Add(-24 * time.Hour),
+		ExpiresAt:          now.Add(-1 * time.Hour),
+		Nonce:              repeatByte('e', 16),
+		CAID:               "test-ca",
+		CPDevicePubkey:     repeatByte('u', 32),
+		CPDevicePrivkey:    repeatByte('v', 32),
+		CPDeviceAddress:    "198.18.0.42/24",
+		KnownEndpoints: []bundle.KnownEndpoint{{
+			Addr:     "127.0.0.1:51820",
+			Pubkey:   repeatByte('r', 32),
+			Kind:     bundle.KindRelay,
+			MeshAddr: "198.18.0.10",
+		}},
+		InnerMeshSetup: bundle.InnerMeshSetup{
+			ManagementURL: "http://mgmt.example.invalid",
+			SetupKey:      "11111111-1111-1111-1111-111111111111",
+		},
+	}
+	payload, err := b.Signable()
+	if err != nil {
+		t.Fatalf("signable: %v", err)
+	}
+	digest := sha256.Sum256(payload)
+	sig, err := ecdsa.SignASN1(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	b.Signature = sig
+	wire, err := b.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if roots == nil {
+		roots, err = bundle.NewTrustRoots(&priv.PublicKey)
+		if err != nil {
+			t.Fatalf("trust roots: %v", err)
+		}
+	} else if err := roots.Add(&priv.PublicKey); err != nil {
+		t.Fatalf("trust roots add: %v", err)
+	}
+	return testBundle{parsed: b, bytes: wire, roots: roots}
+}
+
+func TestLoadPersistedBundleRejectsExpiredLegacyMigration(t *testing.T) {
+	exp := mintExpiredTestBundleWithRoots(t, nil)
+	ft := newFakeTunnel()
+	dir := t.TempDir()
+	bundlePath := filepath.Join(dir, "bundle.cbor")
+	if err := os.WriteFile(bundlePath, exp.bytes, 0o600); err != nil {
+		t.Fatalf("write legacy bundle: %v", err)
+	}
+	d, err := New(Config{
+		BundlePath:        bundlePath,
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        exp.roots,
+		InitialMode:       mode.Combined,
+		InnerMeshFactory:  func() innermesh.Mesh { return innermesh.NewFake() },
+		TunnelFactory:     func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := d.LoadPersistedBundle(); err != nil {
+		t.Fatalf("LoadPersistedBundle: %v", err)
+	}
+	ctx := context.Background()
+	st, err := d.GetStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if st.BundleLoaded {
+		t.Error("expired legacy bundle must not be loaded/activated")
+	}
+	if err := d.Connect(ctx); err == nil {
+		t.Error("Connect succeeded after rejected expired legacy bundle")
+	}
+	if ft.connectCalls != 0 {
+		t.Errorf("tunnel.Connect called %d times, want 0", ft.connectCalls)
+	}
+}
+
+func TestConnectRejectsExpiredActiveBundle(t *testing.T) {
+	valid := mintTestBundle(t, true, "http://mgmt.example.invalid")
+	exp := mintExpiredTestBundleWithRoots(t, valid.roots)
+	ft := newFakeTunnel()
+	dir := t.TempDir()
+	d, err := New(Config{
+		BundlePath:        filepath.Join(dir, "bundle.cbor"),
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        valid.roots,
+		InitialMode:       mode.Combined,
+		InnerMeshFactory:  func() innermesh.Mesh { return innermesh.NewFake() },
+		TunnelFactory:     func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.Combined),
+		BundleBytes: valid.bytes,
+	}); err != nil {
+		t.Fatalf("AddProfile: %v", err)
+	}
+	if _, err := d.store.SetActive("alpha"); err != nil {
+		t.Fatalf("SetActive: %v", err)
+	}
+	// Simulate the stored bundle expiring on disk before the next daemon restart.
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "alpha.cbor"), exp.bytes, 0o600); err != nil {
+		t.Fatalf("overwrite expired bundle: %v", err)
+	}
+	if err := d.LoadPersistedBundle(); err != nil {
+		t.Fatalf("LoadPersistedBundle: %v", err)
+	}
+	if err := d.Connect(ctx); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("Connect(expired) err = %v, want bundle.ErrExpired", err)
+	}
+	if ft.connectCalls != 0 {
+		t.Errorf("tunnel.Connect called %d times on expired bundle, want 0", ft.connectCalls)
+	}
+}
+
+func TestSetActiveProfileRejectsExpiredAndAllowsInactiveRenewal(t *testing.T) {
+	tb1 := mintTestBundle(t, true, "http://mgmt1.example.invalid")
+	tb2 := mintTestBundleWithRoots(t, true, "http://mgmt2.example.invalid", tb1.roots)
+	exp := mintExpiredTestBundleWithRoots(t, tb1.roots)
+	fresh := mintTestBundleWithRoots(t, true, "http://mgmt2-renewed.example.invalid", tb1.roots)
+
+	d, dir := newProfilesDaemon(t, tb1.roots, mode.Combined)
+	ctx := context.Background()
+
+	// Seed two profiles: alpha (active) and beta (inactive, netbird-only).
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.Combined),
+		BundleBytes: tb1.bytes,
+		SetActive:   true,
+	}); err != nil {
+		t.Fatalf("AddProfile alpha: %v", err)
+	}
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "beta",
+		Mode:        string(mode.NetbirdOnly),
+		BundleBytes: tb2.bytes,
+	}); err != nil {
+		t.Fatalf("AddProfile beta: %v", err)
+	}
+
+	// Simulate beta expiring while inactive.
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "beta.cbor"), exp.bytes, 0o600); err != nil {
+		t.Fatalf("expire beta on disk: %v", err)
+	}
+
+	// Switching to expired beta must fail without disrupting alpha.
+	if _, err := d.SetActiveProfile(ctx, ipc.SetActiveProfileRequest{Slug: "beta"}); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("SetActiveProfile(expired beta) err = %v, want bundle.ErrExpired", err)
+	}
+	active, err := d.GetActiveProfile(ctx)
+	if err != nil {
+		t.Fatalf("GetActiveProfile: %v", err)
+	}
+	if active.Active.Slug != "alpha" {
+		t.Errorf("active profile changed after rejected switch: got %q, want alpha", active.Active.Slug)
+	}
+
+	// Renew inactive beta with a fresh bundle without activating it (and with
+	// empty Mode to confirm its stored netbird-only mode is preserved).
+	replaced, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "beta",
+		BundleBytes: fresh.bytes,
+		Replace:     true,
+		SetActive:   false,
+	})
+	if err != nil {
+		t.Fatalf("AddProfile(replace inactive beta): %v", err)
+	}
+	if replaced.Profile.Active {
+		t.Error("replacing inactive profile must not activate it")
+	}
+	if replaced.Profile.Mode != string(mode.NetbirdOnly) {
+		t.Errorf("replaced inactive profile mode = %q, want netbird-only", replaced.Profile.Mode)
+	}
+	activeAfterReplace, _ := d.GetActiveProfile(ctx)
+	if activeAfterReplace.Active.Slug != "alpha" {
+		t.Errorf("active profile = %q after inactive replace, want alpha", activeAfterReplace.Active.Slug)
+	}
+
+	// Now switching to renewed beta succeeds.
+	switched, err := d.SetActiveProfile(ctx, ipc.SetActiveProfileRequest{Slug: "beta"})
+	if err != nil {
+		t.Fatalf("SetActiveProfile(renewed beta): %v", err)
+	}
+	if switched.PreviousActive != "alpha" || switched.Active.Slug != "beta" || !switched.Active.Active {
+		t.Errorf("switched = %+v, want prev=alpha active=beta", switched)
+	}
+}
+
+func TestReplaceActiveProfileUpdatesInMemoryBundle(t *testing.T) {
+	tb1 := mintTestBundle(t, true, "http://mgmt1.example.invalid")
+	exp := mintExpiredTestBundleWithRoots(t, tb1.roots)
+	fresh := mintTestBundleWithRoots(t, true, "http://mgmt1-renewed.example.invalid", tb1.roots)
+
+	d, dir := newProfilesDaemon(t, tb1.roots, mode.WGCP0Only)
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.WGCP0Only),
+		BundleBytes: tb1.bytes,
+		SetActive:   true,
+	}); err != nil {
+		t.Fatalf("AddProfile alpha: %v", err)
+	}
+	// Simulate alpha expiring on disk and being adopted at startup.
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "alpha.cbor"), exp.bytes, 0o600); err != nil {
+		t.Fatalf("expire alpha: %v", err)
+	}
+	if err := d.LoadPersistedBundle(); err != nil {
+		t.Fatalf("LoadPersistedBundle: %v", err)
+	}
+	if err := d.Connect(ctx); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("Connect before renewal err = %v, want bundle.ErrExpired", err)
+	}
+	// Replace active alpha in place via AddProfile{Replace: true, SetActive: false}.
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.WGCP0Only),
+		BundleBytes: fresh.bytes,
+		Replace:     true,
+		SetActive:   false,
+	}); err != nil {
+		t.Fatalf("AddProfile(replace active alpha): %v", err)
+	}
+	if err := d.Connect(ctx); err != nil {
+		t.Fatalf("Connect after active renewal: %v", err)
 	}
 }

@@ -24,22 +24,9 @@ replacement before expiry.
 
 ## 2. End-user installs goat-client
 
-Get the package from your operator. Confirm the [trust file and startup
-arguments](../README.md#desktop-enrollment-trust) before you import a bundle.
-For desktop packages, follow the [install instructions](../README.md#install).
-
-For the headless RPM, the bundled unit passes unsupported flags and
-uses `Type=notify`. Before checking the service, have the administrator
-install a compatible unit from the distributor as
-`/etc/systemd/system/goat-clientd-headless.service`. Preserve local
-settings. Check the unit and overrides against the approved configuration,
-then run the following commands.
-
-```bash
-sudo systemctl daemon-reload &&
-sudo systemctl restart goat-clientd-headless &&
-systemctl is-active goat-clientd-headless
-```
+Get the package from your operator. Install the verified
+[trust file](../README.md#desktop-enrollment-trust) before starting the
+service, then follow the [install instructions](../README.md#install).
 
 On Linux, check the unit for the package you installed.
 
@@ -48,8 +35,11 @@ On Linux, check the unit for the package you installed.
 | Desktop DEB or RPM | `systemctl is-active goat-clientd` |
 | Headless DEB or RPM | `systemctl is-active goat-clientd-headless` |
 
-The headless DEB uses `Type=simple`. For every package, stop if startup
-fails or the operator cannot confirm the trust file and bundle path.
+On Linux desktop installs, add each authorized desktop user to the
+`goat-client` group (`sudo usermod -aG goat-client <user>`) and start a
+new login session so the GUI can reach `/run/goat-client/ipc.sock`.
+For every package, stop if startup fails or the operator cannot confirm
+the trust file and bundle path.
 
 ## 3. End-user imports the bundle
 
@@ -58,11 +48,9 @@ If a profile already exists, see [Replace a bundle](#replace-a-bundle).
 
 ### 3a. GUI bundle import (default)
 
-On Linux and macOS, check the [desktop connection](../README.md#desktop-connection-on-linux-and-macos)
-before importing or replacing a bundle. The app needs the daemon's socket
-and account. If the packaged service uses a different account from the
-desktop session, ask the operator to handle the import. Keep the socket
-permissions unchanged.
+On Linux and macOS, confirm your account is authorized for the daemon's
+IPC socket (`goat-client` group on Linux desktop, `admin` group on macOS;
+see [desktop connection](../README.md#desktop-connection-on-linux-and-macos)).
 
 Open **Bundle** in the desktop app. Drag the file onto the window or
 click **Choose bundle file...**. Check the device, site, validity dates
@@ -75,9 +63,7 @@ and storage. Stop if the import fails. After a successful import, click
 
 Use this method only when the profile store is empty. Have the operator
 verify the signed bundle, intended device and validity period before
-copying it. Legacy migration can activate an expired bundle. If the
-operator cannot confirm that the bundle is current, stop and request
-a fresh bundle.
+copying it — the daemon rejects expired bundles during legacy migration.
 
 Confirm the daemon's configured path and service account first. On startup, a successful
 migration creates and activates the `default` profile and leaves the
@@ -116,26 +102,28 @@ Copying a new file over `bundle.cbor` and restarting leaves the old
 profile in use. The one-shot `--import-bundle` command also runs before
 the daemon loads the active profile.
 
-1. On Linux and macOS, check the account and socket in section 3a. In the desktop app, open **Profiles**. Confirm the intended profile
-   is active. Before switching to an inactive profile, confirm that its
-   existing bundle is still valid — switching can attempt to connect
-   before you import the replacement. If the existing bundle has expired
-   or you cannot confirm its validity, leave the profile inactive and
-   contact your operator. Otherwise, select the profile, click **Switch
-   to selected**, and confirm the active marker before continuing.
-2. Disconnect the tunnel. Open **Bundle** and choose the replacement.
-   Verify its details and click **Apply**. The running daemon replaces
-   the active profile's bundle after validation.
-3. Check the site and expiration date after the import. Reconnect and
-   check for a recent handshake. Stop if the import fails or the details
-   differ from what the operator issued.
+1. In the desktop app, open **Profiles**.
+   - **To renew an inactive (or expired) profile before activating it:**
+     select the profile and click **Replace bundle…**, then choose the new
+     bundle file. The daemon validates and replaces that profile's bundle
+     in place without activating or connecting it (switching to an expired
+     profile is rejected by the daemon). Confirm the updated expiration
+     date in the profile list, then click **Switch to selected** when you
+     are ready to connect.
+   - **To renew the currently active profile:** disconnect the tunnel,
+     then either click **Replace bundle…** on **Profiles** or open
+     **Bundle**, choose the replacement file, verify its details and click
+     **Apply**.
+2. Check the site and expiration date after the import. Reconnect (or
+   switch to the renewed profile) and check **Status** for a recent
+   handshake. Stop if the import fails or the details differ from what
+   the operator issued.
 
 On headless Linux, have the operator run a compatible local client as
-the daemon's service account (`goat-client` in the packaged units).
-Use the running daemon's configured socket. The headless DEB sets
-`/run/goat-client/ipc.sock`. Check the replacement unit for the RPM.
-The packaged daemon checks the client's user ID for changes, including
-`importBundle`. Access to the socket alone is insufficient.
+`root` (`sudo`) or as the daemon's service account (`goat-client`) against
+`/run/goat-client/ipc.sock`. The packaged headless daemon keeps the socket
+at mode `0600` (owner-only) and verifies peer credentials on every
+mutating IPC call, including `importBundle` and `addProfile`.
 
 Confirm the active profile, disconnect, send the replacement through
 `importBundle`, verify the reply and reconnect. If no compatible client

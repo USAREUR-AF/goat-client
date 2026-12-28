@@ -4,9 +4,9 @@ Symptoms-first guide for the things that break between install and "tunnel up". 
 
 ## Daemon won't start
 
-Check the [desktop service prerequisites](../README.md#install-a-desktop-package)
-or the [headless RPM unit](quickstart.md#2-end-user-installs-goat-client)
-before you troubleshoot startup.
+Confirm the [enrollment trust file](../README.md#desktop-enrollment-trust)
+is installed at the service's `--trust-roots` path before troubleshooting
+startup. On Windows, also check the [Windows service note](#windows) below.
 
 ### Linux (systemd)
 
@@ -113,19 +113,24 @@ The GUI couldn't reach the daemon over local IPC. Check the daemon is actually r
 
 Packaged unit/manifest endpoints vs. binary defaults:
 
-| Platform | Packaged unit / manifest path | Binary default (`goat-clientd` / `goat-client`) |
-|----------|-------------------------------|-------------------------------------------------|
-| Linux    | `/run/goat-client/ipc.sock` (systemd units) | `$XDG_RUNTIME_DIR/goat-clientd.sock` (or `~/.goat-client/goat-clientd.sock`, `/tmp/goat-clientd.sock`) / `unix:///var/run/goat-clientd.sock` |
-| macOS    | `/var/run/goat-client/ipc.sock` (plist uses unrecognized `--ipc-socket` flag) | `$XDG_RUNTIME_DIR/goat-clientd.sock` (or `~/.goat-client/goat-clientd.sock`, `/tmp/goat-clientd.sock`) / `unix:///var/run/goat-clientd.sock` |
-| Windows  | `\\.\pipe\goat-client` (`goat-client.wxs` puts `run` first, so `--ipc-pipe` is not parsed) | `\\.\pipe\goat-clientd` / `\\.\pipe\goat-clientd` |
+| Platform | Packaged service socket / pipe | `goat-client` default (`ipc.DefaultAddr()`) | `goat-clientd` default without `--socket` |
+|----------|-------------------------------|---------------------------------------------|-------------------------------------------|
+| Linux    | `/run/goat-client/ipc.sock` (systemd units) | `unix:///run/goat-client/ipc.sock` | `$XDG_RUNTIME_DIR/goat-clientd.sock` (or `~/.goat-client/goat-clientd.sock`, `/tmp/goat-clientd.sock`) |
+| macOS    | `/var/run/goat-client/ipc.sock` (LaunchDaemon plist) | `unix:///var/run/goat-client/ipc.sock` | `$XDG_RUNTIME_DIR/goat-clientd.sock` (or `~/.goat-client/goat-clientd.sock`, `/tmp/goat-clientd.sock`) |
+| Windows  | `\\.\pipe\goat-client` (`goat-client.wxs` puts `run` first, so `--ipc-pipe` is not parsed) | `\\.\pipe\goat-clientd` | `\\.\pipe\goat-clientd` |
 
-On Linux and macOS, `goat-clientd` creates the Unix socket with mode
-`0600` (owner-only) and enforces peer-UID matching for mutating IPC
-methods. A desktop session running under a different account than the
-service (`goat-client` on Linux, `root` on macOS) cannot open the socket,
-and the packaged launcher dials `unix:///var/run/goat-clientd.sock` by
-default. See
-[README → Desktop connection on Linux and macOS](../README.md#desktop-connection-on-linux-and-macos).
+If `goat-client` reports `permission denied` or `peer uid not authorized`:
+
+- **Linux desktop:** confirm your user is in the `goat-client` group
+  (`id` should list `goat-client`). Add with `sudo usermod -aG goat-client <user>`
+  and start a fresh login session.
+- **macOS:** confirm your user is in the `admin` group (or whatever group
+  `--socket-group` specifies in `/Library/LaunchDaemons/io.dlf-dds.goat-clientd.plist`).
+- **Linux headless / manual `goat-clientd`:** without `--socket-group`,
+  `goat-clientd` binds the socket with mode `0600` (owner-only). Run
+  `goat-client` via `sudo` or `sudo -u goat-client`, and pass `--daemon-addr`
+  if the daemon listens on a non-default socket. See
+  [README → Desktop connection on Linux and macOS](../README.md#desktop-connection-on-linux-and-macos).
 
 ## "Apple Developer ID can't be verified" / SmartScreen warning
 

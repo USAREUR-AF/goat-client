@@ -7,14 +7,51 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"syscall"
 )
+
+// LookupGroupGID resolves an OS group name to its numeric GID.
+func LookupGroupGID(name string) (uint32, error) {
+	g, err := user.LookupGroup(name)
+	if err != nil {
+		return 0, fmt.Errorf("lookup socket group %q: %w", name, err)
+	}
+	gid, err := strconv.ParseUint(g.Gid, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("parse gid for group %q (%q): %w", name, g.Gid, err)
+	}
+	return uint32(gid), nil
+}
 
 // Listen creates a Unix-domain-socket listener at the given path. Removes
 // any stale socket file and sets mode 0600 so only the owning uid can
 // connect (the kernel enforces this on connect).
 func Listen(socketPath string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
+	return ListenWithOptions(socketPath, ListenOptions{})
+}
+
+// ListenWithOptions creates a Unix-domain-socket listener with optional
+// group ownership and mode 0660 when opts.Group is non-empty. When
+// opts.Group is empty, behaves identically to Listen (mode 0600).
+func ListenWithOptions(socketPath string, opts ListenOptions) (net.Listener, error) {
+	var targetGID uint32
+	hasGroup := opts.Group != ""
+	if hasGroup {
+		gid, err := LookupGroupGID(opts.Group)
+		if err != nil {
+			return nil, err
+		}
+		targetGID = gid
+	}
+
+	dirMode := os.FileMode(0o700)
+	if hasGroup {
+		dirMode = 0o750
+	}
+	if err := os.MkdirAll(filepath.Dir(socketPath), dirMode); err != nil {
 		return nil, fmt.Errorf("mkdir socket dir: %w", err)
 	}
 	// Best-effort cleanup of a stale socket. If a different process is
@@ -27,9 +64,36 @@ func Listen(socketPath string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen unix: %w", err)
 	}
+	// Tighten to 0600 immediately before changing group so there is no
+	// window where an unintended group holds write access.
 	if err := os.Chmod(socketPath, 0o600); err != nil {
 		_ = ln.Close()
 		return nil, fmt.Errorf("chmod socket: %w", err)
+	}
+	if hasGroup {
+		// Skip Chown when the socket already belongs to targetGID (e.g.
+		// Linux systemd unit with Group=goat-client) so unprivileged
+		// services without CAP_CHOWN succeed cleanly.
+		fi, err := os.Stat(socketPath)
+		if err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("stat socket: %w", err)
+		}
+		needChown := true
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Gid == targetGID {
+			needChown = false
+		}
+		if needChown {
+			if err := os.Chown(socketPath, -1, int(targetGID)); err != nil {
+				_ = ln.Close()
+				return nil, fmt.Errorf("chown socket group %q (gid %d): %w", opts.Group, targetGID, err)
+			}
+		}
+		//nolint:gosec // G302: intentional 0660 for explicit --socket-group peer access
+		if err := os.Chmod(socketPath, 0o660); err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("chmod socket 0660: %w", err)
+		}
 	}
 	return ln, nil
 }
