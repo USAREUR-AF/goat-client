@@ -16,6 +16,7 @@ import (
 	"github.com/USAREUR-AF/goat-client/internal/innermesh"
 	"github.com/USAREUR-AF/goat-client/internal/ipc"
 	"github.com/USAREUR-AF/goat-client/internal/mode"
+	"github.com/USAREUR-AF/goat-client/internal/tunnel"
 )
 
 // newProfilesDaemon builds a Daemon with a fake tunnel + fake mesh +
@@ -569,6 +570,63 @@ func TestReplaceActiveProfileUpdatesInMemoryBundle(t *testing.T) {
 	}
 	if err := d.Connect(ctx); err != nil {
 		t.Fatalf("Connect after active renewal: %v", err)
+	}
+}
+
+func TestReplaceActiveProfileLeavesRunningTunnelUntilReconnect(t *testing.T) {
+	a := mintTestBundle(t, true, "http://a.example.invalid")
+	b := mintTestBundleWithRoots(t, true, "http://b.example.invalid", a.roots)
+	ft := newFakeTunnel()
+	dir := t.TempDir()
+	d, err := New(Config{
+		BundlePath:        filepath.Join(dir, "bundle.cbor"),
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        a.roots,
+		InitialMode:       mode.WGCP0Only,
+		InnerMeshFactory:  func() innermesh.Mesh { return innermesh.NewFake() },
+		TunnelFactory:     func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.WGCP0Only),
+		BundleBytes: a.bytes,
+		SetActive:   true,
+	}); err != nil {
+		t.Fatalf("AddProfile alpha: %v", err)
+	}
+	if st := ft.State(); st != tunnel.StateUp {
+		t.Fatalf("tunnel state = %v, want %v", st, tunnel.StateUp)
+	}
+	beforeConfigure := ft.configureCalls
+
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.WGCP0Only),
+		BundleBytes: b.bytes,
+		Replace:     true,
+		SetActive:   false,
+	}); err != nil {
+		t.Fatalf("AddProfile(replace active alpha): %v", err)
+	}
+	if ft.configureCalls != beforeConfigure {
+		t.Fatalf("tunnel.Configure called %d times during replace, want %d (running tunnel must not be reconfigured)", ft.configureCalls, beforeConfigure)
+	}
+	if d.currentBundle == nil || d.currentBundle.InnerMeshSetup.ManagementURL != b.parsed.InnerMeshSetup.ManagementURL {
+		t.Fatalf("currentBundle ManagementURL = %v, want %q", d.currentBundle, b.parsed.InnerMeshSetup.ManagementURL)
+	}
+
+	if err := d.Connect(ctx); err != nil {
+		t.Fatalf("Connect after replace: %v", err)
+	}
+	if ft.configureCalls <= beforeConfigure {
+		t.Fatalf("tunnel.Configure calls after Connect = %d, want > %d", ft.configureCalls, beforeConfigure)
 	}
 }
 

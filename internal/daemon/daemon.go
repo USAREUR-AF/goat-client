@@ -960,26 +960,19 @@ func (d *Daemon) AddProfile(ctx context.Context, req ipc.AddProfileRequest) (ipc
 		reply.PreviousActive = prev
 		reply.Profile.Active = true
 	} else if req.Replace {
-		// If the caller replaced the currently-active profile's bundle
-		// in place without switching, refresh the in-memory bundle and
-		// tunnel config so the next Connect uses the renewed credentials.
-		d.mu.RLock()
-		isActive := info.Slug == d.currentSlug
-		d.mu.RUnlock()
-		if isActive {
-			loaded, err := d.store.Load(info.Slug)
-			if err != nil {
-				d.logf("reload active profile %q after replace: %v", info.Slug, err)
-			} else {
-				d.mu.Lock()
+		// If the caller replaced the active profile's bundle in place,
+		// refresh the in-memory bundle so the next Connect uses it. A
+		// running tunnel keeps its configuration until then: configuring
+		// it here would not update the host address and routes.
+		loaded, err := d.store.Load(info.Slug)
+		if err != nil {
+			d.logf("reload profile %q after replace: %v", info.Slug, err)
+		} else {
+			d.mu.Lock()
+			if info.Slug == d.currentSlug {
 				d.currentBundle = loaded.Bundle
-				d.mu.Unlock()
-				if cfg, err := tunnel.FromBundle(loaded.Bundle); err == nil {
-					if err := d.manager.Configure(cfg); err != nil {
-						d.logf("configure tunnel after replace: %v", err)
-					}
-				}
 			}
+			d.mu.Unlock()
 		}
 	}
 	return reply, nil
