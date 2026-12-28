@@ -37,8 +37,9 @@ there's no GUI, or when you want to script the runtime.
 
 ## How to get it
 
-The CLI ships **inside the same package as the daemon and GUI** — there is
-no separate download. Install goat-client for your OS (see the
+The CLI ships **inside the desktop package alongside the daemon and GUI**
+(the Linux headless packages ship only `goat-clientd`, without the
+`goat-client` binary). Install goat-client for your OS (see the
 [README → Install](../README.md#install) section) and the `goat-client`
 binary lands on your `PATH`:
 
@@ -151,28 +152,40 @@ install time (packaging `--mode` argument) and persists across restarts;
 
 ## Headless bundle import (no GUI)
 
-On a box with no GUI, the daemon binary itself imports the bundle in a
-one-shot mode, then the CLI drives the runtime. Full end-to-end:
+On a box with no GUI and an **empty profile store**, stop the service and
+run the daemon binary in one-shot mode as the daemon's service account
+(`goat-client` in the Linux packages) with the service's trust and storage
+flags. Running as `root` writes a root-owned mode-`0600` profile that the
+`goat-client` service cannot read. For replacing an existing profile, see
+[quickstart.md → Replace a bundle](quickstart.md#replace-a-bundle).
 
 ```bash
-# 1. One-shot: validate + persist the bundle, then exit (no IPC server).
-sudo goat-clientd --import-bundle /path/to/alice-bundle.cbor
+# 1. Stop the service, then run one-shot import as the service account
+#    (uses the headless DEB flags; adjust paths to match your unit).
+#    Ensure `goat-client` can read /path/to/alice-bundle.cbor and write
+#    /var/lib/goat-client (created by the unit's StateDirectory or pre-created).
+sudo systemctl stop goat-clientd-headless
+sudo -u goat-client goat-clientd \
+  --trust-roots=/etc/goat-client/trust-roots.pem \
+  --bundle=/var/lib/goat-client/bundle.cbor \
+  --config=/etc/goat-client/config.toml \
+  --import-bundle /path/to/alice-bundle.cbor
 
-# 2. Let the service run (installer already registered it). It auto-loads
-#    the persisted bundle on start and, with -auto-connect (default on),
-#    brings the tunnel up itself.
-sudo systemctl restart goat-clientd      # Linux; see quickstart for macOS/Windows
+# 2. Start the headless service. It loads the persisted profile and, with
+#    --auto-connect (default on), brings the tunnel up itself.
+sudo systemctl start goat-clientd-headless  # Linux desktop unit: goat-clientd
 
-# 3. Drive + inspect from the shell.
-goat-client status
-goat-client disconnect
-goat-client connect
+# 3. If the separate goat-client binary is installed, drive + inspect from
+#    the shell as the service account against the daemon's configured socket.
+sudo -u goat-client goat-client status --daemon-addr unix:///run/goat-client/ipc.sock
+sudo -u goat-client goat-client disconnect --daemon-addr unix:///run/goat-client/ipc.sock
+sudo -u goat-client goat-client connect --daemon-addr unix:///run/goat-client/ipc.sock
 ```
 
 `goat-clientd --import-bundle <path>` verifies the bundle's ECDSA P-256
-signature against the pinned offline-CA root, persists it (mode 0600), and
-exits 0 on success — it does **not** start the IPC server, so it's safe to
-run before/independently of the long-running service.
+signature against `--trust-roots`, persists it (mode `0600`), attempts an
+initial connect (non-fatal if the unprivileged shell lacks `CAP_NET_ADMIN`),
+and exits 0 on success — it does **not** start the IPC server.
 
 The daemon's `-auto-connect` flag (default **on**) means a freshly
 restarted service with a persisted bundle brings the tunnel up on its own —
@@ -187,24 +200,26 @@ for the per-platform bundle paths.
 ## Talking to a non-default daemon
 
 Every subcommand accepts `--daemon-addr` to point at a daemon that isn't on
-the default socket. Useful when the daemon was started with a custom
-`--socket`, or for the root-mode service install.
+the CLI's default address (for example, the packaged Linux unit socket or a
+custom `--socket` path).
 
 ```bash
-goat-client status --daemon-addr unix:///var/run/goat-clientd.sock
+sudo -u goat-client goat-client status --daemon-addr unix:///run/goat-client/ipc.sock
 ```
 
-Default IPC endpoint:
+Built-in default IPC endpoints:
 
-| Platform | Default address |
-|----------|-----------------|
-| Linux / macOS (per-user service) | `$XDG_RUNTIME_DIR/goat-clientd.sock`, else `~/.goat-client/goat-clientd.sock` |
-| Linux / macOS (root service)     | `unix:///var/run/goat-clientd.sock` |
-| Windows | `\\.\pipe\goat-clientd` |
+| Binary | Linux / macOS | Windows |
+|--------|---------------|---------|
+| `goat-client` (`ipc.DefaultAddr()`) | `unix:///var/run/goat-clientd.sock` | `\\.\pipe\goat-clientd` |
+| `goat-clientd` (`daemon.DefaultSocketPath()`) | `$XDG_RUNTIME_DIR/goat-clientd.sock`, else `~/.goat-client/goat-clientd.sock`, else `/tmp/goat-clientd.sock` | `\\.\pipe\goat-clientd` |
 
-If the CLI's default doesn't match where the daemon is listening (common
-when the daemon runs as root but you invoke the CLI as your user), pass the
-daemon's actual socket via `--daemon-addr`.
+When the daemon listens on a different socket than `goat-client`'s default,
+pass its socket path via `--daemon-addr` and invoke `goat-client` as the
+**same account** that owns the daemon socket — on Linux and macOS,
+`goat-clientd` creates its Unix socket with mode `0600` (owner-only) and
+enforces peer-UID matching for mutating IPC methods, so an unprivileged
+user cannot dial a `root`- or `goat-client`-owned daemon socket.
 
 ## Exit codes
 
