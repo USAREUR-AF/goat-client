@@ -105,7 +105,7 @@ func TestPackagedSystemdUnitsValid(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read unit: %v", err)
 			}
-			content := string(raw)
+			content := strings.ReplaceAll(string(raw), "\r\n", "\n")
 
 			if !strings.Contains(content, "\nType=simple\n") {
 				t.Errorf("%s: missing Type=simple", tc.relPath)
