@@ -124,6 +124,7 @@ type Daemon struct {
 	cfg Config
 
 	mu                sync.RWMutex
+	meshCfgMu         sync.Mutex // serializes mesh.Configure with meshProfileManual updates; always lock before mu
 	currentMode       mode.Mode
 	currentBundle     *bundle.EnrollmentBundle
 	currentSlug       string // active profile slug; "" when no profile loaded
@@ -134,6 +135,7 @@ type Daemon struct {
 	startedAt         time.Time
 	lastConnect       time.Time
 	lastErr           error
+	lastErrFromMesh   bool
 	logTail           []string
 	logIdx            int
 	meshFactory       func() innermesh.Mesh
@@ -592,6 +594,7 @@ func (d *Daemon) SetMode(ctx context.Context, req ipc.SetModeRequest) (ipc.SetMo
 			bundleValid = false
 			d.mu.Lock()
 			d.lastErr = expErr
+			d.lastErrFromMesh = !newMode.IncludesWGCP0()
 			d.mu.Unlock()
 			d.logf("setMode skipping bring-up: %v", expErr)
 		}
@@ -614,6 +617,7 @@ func (d *Daemon) SetMode(ctx context.Context, req ipc.SetModeRequest) (ipc.SetMo
 			if err := d.configureMeshFromBundle(mesh, activeBundle); err != nil {
 				d.mu.Lock()
 				d.lastErr = err
+				d.lastErrFromMesh = true
 				d.mu.Unlock()
 				d.logf("setMode mesh configure: %v", err)
 			} else if err := mesh.Connect(ctx); err != nil {
@@ -671,6 +675,9 @@ func (d *Daemon) GetInnerMeshStatus(_ context.Context) (ipc.InnerMeshSnapshot, e
 // mesh. Requires the daemon's mode to include the inner mesh — the
 // GUI surfaces the "setMode first" condition from the returned error.
 func (d *Daemon) SetInnerMeshProfile(_ context.Context, req ipc.SetInnerMeshProfileRequest) error {
+	d.meshCfgMu.Lock()
+	defer d.meshCfgMu.Unlock()
+
 	d.mu.RLock()
 	mesh := d.mesh
 	m := d.currentMode
@@ -708,6 +715,7 @@ func (d *Daemon) SetInnerMeshProfile(_ context.Context, req ipc.SetInnerMeshProf
 // flip the mode — that's setMode's job. Use to retry after a failed
 // auto-bring-up at mode-switch time.
 func (d *Daemon) EnableInnerMesh(ctx context.Context) error {
+	d.meshCfgMu.Lock()
 	d.mu.RLock()
 	mesh := d.mesh
 	m := d.currentMode
@@ -715,27 +723,48 @@ func (d *Daemon) EnableInnerMesh(ctx context.Context) error {
 	manual := d.meshProfileManual
 	d.mu.RUnlock()
 	if !m.IncludesNetbird() {
+		d.meshCfgMu.Unlock()
 		return fmt.Errorf("enableInnerMesh: mode %q does not include inner mesh", m)
 	}
 	if mesh == nil {
+		d.meshCfgMu.Unlock()
 		return errors.New("enableInnerMesh: inner-mesh manager not constructed")
 	}
 	if !manual && b != nil {
 		if err := b.CheckExpiry(time.Now()); err != nil {
+			d.meshCfgMu.Unlock()
 			d.mu.Lock()
 			d.lastErr = err
+			d.lastErrFromMesh = true
 			d.mu.Unlock()
 			return err
 		}
-		if err := d.configureMeshFromBundle(mesh, b); err != nil {
+		if err := d.configureMeshFromBundleLocked(mesh, b); err != nil {
+			d.meshCfgMu.Unlock()
 			d.mu.Lock()
 			d.lastErr = err
+			d.lastErrFromMesh = true
 			d.mu.Unlock()
 			d.logf("enableInnerMesh configure: %v", err)
 			return fmt.Errorf("enableInnerMesh configure: %w", err)
 		}
 	}
-	return mesh.Connect(ctx)
+	d.meshCfgMu.Unlock()
+
+	if err := mesh.Connect(ctx); err != nil {
+		d.mu.Lock()
+		d.lastErr = err
+		d.lastErrFromMesh = true
+		d.mu.Unlock()
+		return err
+	}
+	d.mu.Lock()
+	if d.lastErrFromMesh {
+		d.lastErr = nil
+		d.lastErrFromMesh = false
+	}
+	d.mu.Unlock()
+	return nil
 }
 
 // DisableInnerMesh brings the inner mesh down (Disconnect). Idempotent
@@ -800,6 +829,7 @@ func (d *Daemon) Connect(ctx context.Context) error {
 	if err := b.CheckExpiry(time.Now()); err != nil {
 		d.mu.Lock()
 		d.lastErr = err
+		d.lastErrFromMesh = !currentMode.IncludesWGCP0()
 		d.mu.Unlock()
 		return err
 	}
@@ -815,6 +845,7 @@ func (d *Daemon) Connect(ctx context.Context) error {
 		if err := d.manager.Connect(ctx); err != nil {
 			d.mu.Lock()
 			d.lastErr = err
+			d.lastErrFromMesh = false
 			d.mu.Unlock()
 			return err
 		}
@@ -840,6 +871,7 @@ func (d *Daemon) Connect(ctx context.Context) error {
 		if err := d.configureMeshFromBundle(mesh, b); err != nil {
 			d.mu.Lock()
 			d.lastErr = err
+			d.lastErrFromMesh = true
 			d.mu.Unlock()
 			d.logf("mesh configure: %v", err)
 			return fmt.Errorf("mesh configure: %w", err)
@@ -847,6 +879,7 @@ func (d *Daemon) Connect(ctx context.Context) error {
 		if err := mesh.Connect(ctx); err != nil {
 			d.mu.Lock()
 			d.lastErr = err
+			d.lastErrFromMesh = true
 			d.mu.Unlock()
 			return fmt.Errorf("mesh up: %w", err)
 		}
@@ -856,6 +889,7 @@ func (d *Daemon) Connect(ctx context.Context) error {
 	d.mu.Lock()
 	d.lastConnect = time.Now()
 	d.lastErr = nil
+	d.lastErrFromMesh = false
 	d.mu.Unlock()
 	return nil
 }
@@ -892,6 +926,13 @@ func (d *Daemon) Disconnect(ctx context.Context) error {
 // config; callers must skip mesh.Connect on error so a previously
 // configured mesh cannot silently reconnect using stale credentials.
 func (d *Daemon) configureMeshFromBundle(mesh innermesh.Mesh, b *bundle.EnrollmentBundle) error {
+	d.meshCfgMu.Lock()
+	defer d.meshCfgMu.Unlock()
+	return d.configureMeshFromBundleLocked(mesh, b)
+}
+
+// configureMeshFromBundleLocked requires d.meshCfgMu held (and d.mu not held).
+func (d *Daemon) configureMeshFromBundleLocked(mesh innermesh.Mesh, b *bundle.EnrollmentBundle) error {
 	cfg, err := innermesh.FromBundle(b)
 	if err != nil {
 		return err
@@ -1207,6 +1248,7 @@ func (d *Daemon) setActiveLocked(ctx context.Context, slug string) (string, erro
 	d.mu.Lock()
 	d.lastConnect = time.Now()
 	d.lastErr = nil
+	d.lastErrFromMesh = false
 	d.mu.Unlock()
 	d.logf("setActiveProfile complete: %s → %s (mode=%s)", prev, slug, newMode)
 	return prev, nil

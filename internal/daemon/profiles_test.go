@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -701,9 +702,11 @@ func TestSetModeSkipsBringUpOnExpiredActiveBundle(t *testing.T) {
 // the prior config, Disconnect retains the stored config, and every
 // Connect records which ManagementURL it attempted.
 type trackingMesh struct {
+	mu           sync.Mutex
 	inner        *innermesh.Fake
 	cfg          innermesh.Config
 	configureErr error
+	onConfigure  func(innermesh.Config)
 	connectURLs  []string
 }
 
@@ -712,8 +715,15 @@ func newTrackingMesh() *trackingMesh {
 }
 
 func (m *trackingMesh) Configure(cfg innermesh.Config) error {
-	if m.configureErr != nil {
-		return m.configureErr
+	m.mu.Lock()
+	hook := m.onConfigure
+	cfgErr := m.configureErr
+	m.mu.Unlock()
+	if hook != nil {
+		hook(cfg)
+	}
+	if cfgErr != nil {
+		return cfgErr
 	}
 	if cfg.ManagementURL == "" {
 		return errors.New("innermesh/netbird: Config.ManagementURL required")
@@ -721,16 +731,36 @@ func (m *trackingMesh) Configure(cfg innermesh.Config) error {
 	if cfg.SetupKey == "" {
 		return errors.New("innermesh/netbird: Config.SetupKey required")
 	}
+	m.mu.Lock()
 	m.cfg = cfg
+	m.mu.Unlock()
 	return m.inner.Configure(cfg)
 }
 
 func (m *trackingMesh) Connect(ctx context.Context) error {
-	if m.cfg.ManagementURL == "" {
+	m.mu.Lock()
+	url := m.cfg.ManagementURL
+	if url == "" {
+		m.mu.Unlock()
 		return errors.New("innermesh/netbird: not configured")
 	}
-	m.connectURLs = append(m.connectURLs, m.cfg.ManagementURL)
+	m.connectURLs = append(m.connectURLs, url)
+	m.mu.Unlock()
 	return m.inner.Connect(ctx)
+}
+
+func (m *trackingMesh) currentURL() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg.ManagementURL
+}
+
+func (m *trackingMesh) urls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, len(m.connectURLs))
+	copy(out, m.connectURLs)
+	return out
 }
 
 func (m *trackingMesh) Disconnect(ctx context.Context) error { return m.inner.Disconnect(ctx) }
@@ -867,16 +897,58 @@ func TestEnableInnerMeshChecksExpiryAndPreservesManualProfile(t *testing.T) {
 		t.Fatalf("LoadPersistedBundle: %v", err)
 	}
 
-	// Bundle-derived inner-mesh retry must fail closed on the expired bundle.
+	// Bundle-derived inner-mesh retry must fail closed on the expired bundle
+	// and surface the error in diagnostics.
 	if err := d.EnableInnerMesh(ctx); !errors.Is(err, bundle.ErrExpired) {
 		t.Fatalf("EnableInnerMesh(expired bundle) err = %v, want bundle.ErrExpired", err)
 	}
-	if len(tm.connectURLs) != beforeRetry {
-		t.Fatalf("mesh.Connect called on expired bundle: connectURLs = %v", tm.connectURLs)
+	if len(tm.urls()) != beforeRetry {
+		t.Fatalf("mesh.Connect called on expired bundle: connectURLs = %v", tm.urls())
+	}
+	diag, err := d.GetDiagnostics(ctx)
+	if err != nil {
+		t.Fatalf("GetDiagnostics: %v", err)
+	}
+	if diag.LastError == "" {
+		t.Fatal("expected LastError to be populated after expired-bundle EnableInnerMesh failure")
 	}
 
-	// An independently configured mesh profile via SetInnerMeshProfile must
-	// still be allowed to connect.
+	// Replacing the expired bundle and retrying EnableInnerMesh must succeed
+	// and clear the prior expiry error from diagnostics.
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		BundleBytes: valid.bytes,
+		Replace:     true,
+		SetActive:   false,
+	}); err != nil {
+		t.Fatalf("AddProfile(replace valid): %v", err)
+	}
+	if err := d.EnableInnerMesh(ctx); err != nil {
+		t.Fatalf("EnableInnerMesh(after valid replace): %v", err)
+	}
+	diag, err = d.GetDiagnostics(ctx)
+	if err != nil {
+		t.Fatalf("GetDiagnostics after recovery: %v", err)
+	}
+	if diag.LastError != "" {
+		t.Fatalf("LastError = %q after EnableInnerMesh recovery, want empty", diag.LastError)
+	}
+
+	// Expire again and verify an independently configured mesh profile via
+	// SetInnerMeshProfile is still allowed to connect and clears LastError.
+	if err := d.DisableInnerMesh(ctx); err != nil {
+		t.Fatalf("DisableInnerMesh: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "alpha.cbor"), exp.bytes, 0o600); err != nil {
+		t.Fatalf("re-expire alpha: %v", err)
+	}
+	if err := d.LoadPersistedBundle(); err != nil {
+		t.Fatalf("LoadPersistedBundle(re-expire): %v", err)
+	}
+	if err := d.EnableInnerMesh(ctx); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("EnableInnerMesh(re-expired) err = %v, want bundle.ErrExpired", err)
+	}
+	beforeManual := len(tm.urls())
 	if err := d.SetInnerMeshProfile(ctx, ipc.SetInnerMeshProfileRequest{
 		ManagementURL: "http://manual-mgmt.example.invalid",
 		SetupKey:      "manual-setup-key",
@@ -886,7 +958,107 @@ func TestEnableInnerMeshChecksExpiryAndPreservesManualProfile(t *testing.T) {
 	if err := d.EnableInnerMesh(ctx); err != nil {
 		t.Fatalf("EnableInnerMesh(manual profile): %v", err)
 	}
-	if len(tm.connectURLs) != beforeRetry+1 || tm.connectURLs[len(tm.connectURLs)-1] != "http://manual-mgmt.example.invalid" {
-		t.Fatalf("manual profile connectURLs = %v, want trailing http://manual-mgmt.example.invalid", tm.connectURLs)
+	urls := tm.urls()
+	if len(urls) != beforeManual+1 || urls[len(urls)-1] != "http://manual-mgmt.example.invalid" {
+		t.Fatalf("manual profile connectURLs = %v, want trailing http://manual-mgmt.example.invalid", urls)
+	}
+	diag, err = d.GetDiagnostics(ctx)
+	if err != nil {
+		t.Fatalf("GetDiagnostics after manual recovery: %v", err)
+	}
+	if diag.LastError != "" {
+		t.Fatalf("LastError = %q after manual EnableInnerMesh recovery, want empty", diag.LastError)
+	}
+}
+
+func TestSetInnerMeshProfileAndEnableInnerMeshSerializeProvenance(t *testing.T) {
+	valid := mintTestBundle(t, true, "http://bundle-mgmt.example.invalid")
+	ft := newFakeTunnel()
+	tm := newTrackingMesh()
+	dir := t.TempDir()
+	d, err := New(Config{
+		BundlePath:        filepath.Join(dir, "bundle.cbor"),
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        valid.roots,
+		InitialMode:       mode.NetbirdOnly,
+		InnerMeshFactory:  func() innermesh.Mesh { return tm },
+		TunnelFactory:     func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.NetbirdOnly),
+		BundleBytes: valid.bytes,
+		SetActive:   true,
+	}); err != nil {
+		t.Fatalf("AddProfile alpha: %v", err)
+	}
+	if err := d.DisableInnerMesh(ctx); err != nil {
+		t.Fatalf("DisableInnerMesh: %v", err)
+	}
+
+	// Hold SetInnerMeshProfile inside mesh.Configure while a concurrent
+	// EnableInnerMesh attempts to run. Serialization must prevent
+	// EnableInnerMesh from racing in and overwriting the manual profile or
+	// tagging bundle settings as manual.
+	enteredManual := make(chan struct{})
+	releaseManual := make(chan struct{})
+	var once sync.Once
+	tm.mu.Lock()
+	tm.onConfigure = func(cfg innermesh.Config) {
+		if cfg.ManagementURL == "http://manual-mgmt.example.invalid" {
+			once.Do(func() {
+				close(enteredManual)
+				<-releaseManual
+			})
+		}
+	}
+	tm.mu.Unlock()
+
+	setErrCh := make(chan error, 1)
+	go func() {
+		setErrCh <- d.SetInnerMeshProfile(ctx, ipc.SetInnerMeshProfileRequest{
+			ManagementURL: "http://manual-mgmt.example.invalid",
+			SetupKey:      "manual-setup-key",
+		})
+	}()
+
+	<-enteredManual
+	enableErrCh := make(chan error, 1)
+	go func() {
+		enableErrCh <- d.EnableInnerMesh(ctx)
+	}()
+
+	// Give EnableInnerMesh a brief moment to block on meshCfgMu before
+	// releasing SetInnerMeshProfile.
+	time.Sleep(25 * time.Millisecond)
+	close(releaseManual)
+
+	if err := <-setErrCh; err != nil {
+		t.Fatalf("SetInnerMeshProfile: %v", err)
+	}
+	if err := <-enableErrCh; err != nil {
+		t.Fatalf("EnableInnerMesh: %v", err)
+	}
+
+	// Mesh configuration and provenance flag must agree.
+	d.mu.RLock()
+	manual := d.meshProfileManual
+	d.mu.RUnlock()
+	if !manual {
+		t.Fatal("expected meshProfileManual = true after serialized SetInnerMeshProfile")
+	}
+	if got := tm.currentURL(); got != "http://manual-mgmt.example.invalid" {
+		t.Fatalf("mesh cfg URL = %q, want http://manual-mgmt.example.invalid", got)
+	}
+	urls := tm.urls()
+	if len(urls) == 0 || urls[len(urls)-1] != "http://manual-mgmt.example.invalid" {
+		t.Fatalf("EnableInnerMesh connected to %v, want trailing http://manual-mgmt.example.invalid", urls)
 	}
 }
