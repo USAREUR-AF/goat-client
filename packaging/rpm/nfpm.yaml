@@ -26,6 +26,7 @@ license: BSD-3-Clause
 depends:
   - glibc
   - shadow-utils                # for useradd in scriptlets
+  - mesa-libGL                  # libGL.so.1 + GLX backend for Fyne desktop GUI
 recommends:
   - wireguard-tools
 

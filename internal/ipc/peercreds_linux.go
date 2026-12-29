@@ -26,5 +26,5 @@ func peerCredsUnix(uc *net.UnixConn) (PeerCreds, error) {
 	if ctlErr != nil {
 		return PeerCreds{}, fmt.Errorf("getsockopt SO_PEERCRED: %w", ctlErr)
 	}
-	return PeerCreds{Uid: uint32(ucred.Uid), Pid: uint32(ucred.Pid)}, nil
+	return PeerCreds{Uid: uint32(ucred.Uid), Gid: uint32(ucred.Gid), Pid: uint32(ucred.Pid)}, nil
 }

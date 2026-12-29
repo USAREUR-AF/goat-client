@@ -211,7 +211,10 @@ func (p *bundlePane) refreshCurrentFromDaemon() {
 	if err != nil || st == nil || !st.BundleImported || st.Bundle == nil {
 		return
 	}
-	p.currentLabel.SetText(formatBundleCurrent(st.Bundle))
+	text := formatBundleCurrent(st.Bundle)
+	fyne.Do(func() {
+		p.currentLabel.SetText(text)
+	})
 }
 
 func formatBundlePreview(meta *bundle.Metadata, sourcePath string, size int) string {

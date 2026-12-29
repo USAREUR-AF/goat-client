@@ -3,13 +3,17 @@ package ui
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/USAREUR-AF/goat-client/internal/bundle"
 	"github.com/USAREUR-AF/goat-client/internal/ipc"
 )
 
@@ -25,8 +29,8 @@ import (
 // edit does. Rename touches meta.json only; SetActive swaps the
 // in-memory active pointer + writes active.json; Remove deletes the
 // targeted profile's files but never another profile's. Bundle bytes
-// (the cached creds) are only ever written through the Bundle pane's
-// importBundle path.
+// (the cached creds) are only ever written through explicit user import
+// (the Bundle tab) or Replace bundle… on a selected profile.
 type profilesPane struct {
 	client ipc.Client
 	win    fyne.Window
@@ -35,11 +39,12 @@ type profilesPane struct {
 	profiles    []ipc.ProfileInfo
 	selectedIdx int
 
-	switchBtn *widget.Button
-	renameBtn *widget.Button
-	removeBtn *widget.Button
-	status    *widget.Label
-	progress  *widget.ProgressBarInfinite
+	switchBtn  *widget.Button
+	replaceBtn *widget.Button
+	renameBtn  *widget.Button
+	removeBtn  *widget.Button
+	status     *widget.Label
+	progress   *widget.ProgressBarInfinite
 
 	onChanged func()
 
@@ -78,7 +83,11 @@ func newProfilesPane(client ipc.Client) *profilesPane {
 			}
 			expires := ""
 			if !prof.ExpiresAt.IsZero() {
-				expires = "  (expires " + prof.ExpiresAt.Format("2006-01-02") + ")"
+				if time.Now().After(prof.ExpiresAt) {
+					expires = "  (expired " + prof.ExpiresAt.Format("2006-01-02") + ")"
+				} else {
+					expires = "  (expires " + prof.ExpiresAt.Format("2006-01-02") + ")"
+				}
 			}
 			lbl.SetText(fmt.Sprintf("%s%s — %s · %s%s", marker, prof.Name, prof.Mode, prof.Site, expires))
 		},
@@ -89,6 +98,7 @@ func newProfilesPane(client ipc.Client) *profilesPane {
 	}
 
 	p.switchBtn = widget.NewButton("Switch to selected", func() { p.switchToSelected() })
+	p.replaceBtn = widget.NewButton("Replace bundle…", func() { p.replaceSelected() })
 	p.renameBtn = widget.NewButton("Rename…", func() { p.renameSelected() })
 	p.removeBtn = widget.NewButton("Remove…", func() { p.removeSelected() })
 	p.updateButtonState()
@@ -107,11 +117,12 @@ func (p *profilesPane) Content() fyne.CanvasObject {
 	help := widget.NewLabel(
 		"Each profile is a verified bundle plus a per-profile mode. The active\n" +
 			"profile drives the daemon; switching reuses cached creds (no setup-key\n" +
-			"prompt). Add a profile by dropping a bundle on the Bundle tab.",
+			"prompt). Use Replace bundle… to renew any profile (including inactive or\n" +
+			"expired profiles) before switching to it.",
 	)
 	help.Wrapping = fyne.TextWrapWord
 
-	buttons := container.NewHBox(p.switchBtn, p.renameBtn, p.removeBtn)
+	buttons := container.NewHBox(p.switchBtn, p.replaceBtn, p.renameBtn, p.removeBtn)
 	footer := container.NewVBox(buttons, container.NewHBox(p.progress, p.status))
 	return container.NewBorder(help, footer, nil, nil, p.list)
 }
@@ -142,6 +153,7 @@ func (p *profilesPane) updateButtonState() {
 	have := p.selectedIdx >= 0 && p.selectedIdx < len(p.profiles)
 	if !have {
 		p.switchBtn.Disable()
+		p.replaceBtn.Disable()
 		p.renameBtn.Disable()
 		p.removeBtn.Disable()
 		return
@@ -152,6 +164,7 @@ func (p *profilesPane) updateButtonState() {
 	} else {
 		p.switchBtn.Enable()
 	}
+	p.replaceBtn.Enable()
 	p.renameBtn.Enable()
 	p.removeBtn.Enable()
 }
@@ -169,6 +182,7 @@ func (p *profilesPane) switchToSelected() {
 		return
 	}
 	p.switchBtn.Disable()
+	p.replaceBtn.Disable()
 	p.renameBtn.Disable()
 	p.removeBtn.Disable()
 	p.progress.Show()
@@ -198,6 +212,92 @@ func (p *profilesPane) switchToSelected() {
 				return
 			}
 			p.status.SetText(fmt.Sprintf("Switched %s → %s in %s", prev, prof.Slug, elapsed.Round(time.Millisecond)))
+			if p.onChanged != nil {
+				p.onChanged()
+			}
+		})
+		p.Refresh()
+	}()
+}
+
+func (p *profilesPane) replaceSelected() {
+	prof, ok := p.selectedProfile()
+	if !ok || p.win == nil {
+		return
+	}
+	d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
+		if err != nil {
+			dialog.ShowError(err, p.win)
+			return
+		}
+		if rc == nil {
+			return
+		}
+		defer rc.Close()
+		raw, err := io.ReadAll(rc)
+		if err != nil {
+			dialog.ShowError(fmt.Errorf("read bundle: %w", err), p.win)
+			return
+		}
+		p.replaceProfileWithBytes(prof, raw)
+	}, p.win)
+	if home, err := os.UserHomeDir(); err == nil {
+		if uri, err := storage.ListerForURI(storage.NewFileURI(home)); err == nil {
+			d.SetLocation(uri)
+		}
+	}
+	d.Show()
+}
+
+// replaceProfileWithBytes replaces prof's bundle in place without
+// activating or connecting it. The caller captures prof before opening
+// the file picker so a background list refresh cannot redirect the
+// replacement onto a different profile.
+func (p *profilesPane) replaceProfileWithBytes(prof ipc.ProfileInfo, raw []byte) {
+	if _, err := bundle.Preview(raw); err != nil {
+		p.status.SetText("Invalid bundle: " + err.Error())
+		if p.win != nil {
+			dialog.ShowError(fmt.Errorf("preview bundle: %w", err), p.win)
+		}
+		if p.refreshDoneForTest != nil {
+			p.refreshDoneForTest <- struct{}{}
+		}
+		return
+	}
+	p.switchBtn.Disable()
+	p.replaceBtn.Disable()
+	p.renameBtn.Disable()
+	p.removeBtn.Disable()
+	p.progress.Show()
+	p.progress.Start()
+	p.status.SetText("Replacing bundle for " + prof.Name + "…")
+
+	go func() {
+		defer func() {
+			if p.refreshDoneForTest != nil {
+				p.refreshDoneForTest <- struct{}{}
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := p.client.AddProfile(ctx, ipc.AddProfileRequest{
+			Name:        prof.Name,
+			BundleBytes: raw,
+			Replace:     true,
+			SetActive:   false,
+		})
+		fyne.Do(func() {
+			p.progress.Stop()
+			p.progress.Hide()
+			if err != nil {
+				p.status.SetText("Failed: " + err.Error())
+				if p.win != nil {
+					dialog.ShowError(err, p.win)
+				}
+				p.updateButtonState()
+				return
+			}
+			p.status.SetText("Replaced bundle for " + prof.Name)
 			if p.onChanged != nil {
 				p.onChanged()
 			}

@@ -3,8 +3,6 @@
 
 # Extra flags appended to the daemon command line.
 # Examples:
-#   --log-level=debug
-#   --userspace-wg
 #   --mode=combined         # override /etc/goat-client/config.toml at runtime
 GOAT_CLIENTD_FLAGS=
 

@@ -79,6 +79,7 @@ func newMainWindow(a fyne.App, client ipc.Client) *mainWindow {
 	mw.profilesPane.SetOnChanged(func() {
 		mw.statusPane.Refresh()
 		mw.settingsPane.Refresh()
+		go mw.bundlePane.refreshCurrentFromDaemon()
 	})
 
 	mw.tabs = container.NewAppTabs(

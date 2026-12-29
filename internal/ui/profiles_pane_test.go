@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"github.com/USAREUR-AF/goat-client/internal/ipc"
 )
@@ -31,9 +32,9 @@ func TestProfilesPane_InitialState(t *testing.T) {
 	p := newProfilesPane(fc)
 	p.SetWindow(w)
 	_ = p.Content()
-	if !p.switchBtn.Disabled() || !p.renameBtn.Disabled() || !p.removeBtn.Disabled() {
-		t.Errorf("buttons must be disabled before a selection is made: switch=%v rename=%v remove=%v",
-			p.switchBtn.Disabled(), p.renameBtn.Disabled(), p.removeBtn.Disabled())
+	if !p.switchBtn.Disabled() || !p.replaceBtn.Disabled() || !p.renameBtn.Disabled() || !p.removeBtn.Disabled() {
+		t.Errorf("buttons must be disabled before a selection is made: switch=%v replace=%v rename=%v remove=%v",
+			p.switchBtn.Disabled(), p.replaceBtn.Disabled(), p.renameBtn.Disabled(), p.removeBtn.Disabled())
 	}
 }
 
@@ -160,5 +161,211 @@ func TestProfilesPane_RemoveInvokesIPC(t *testing.T) {
 	defer fc.mu.Unlock()
 	if len(fc.removeProfileCalls) != 1 || fc.removeProfileCalls[0] != "vega-dev" {
 		t.Errorf("removeProfileCalls = %v, want [vega-dev]", fc.removeProfileCalls)
+	}
+}
+
+func TestProfilesPane_ReplaceInactiveInvokesIPCWithoutSwitching(t *testing.T) {
+	app := test.NewTempApp(t)
+	fc := newFakeClient()
+	seedProfiles(fc)
+	fc.addProfileReply = &ipc.ProfileInfo{Name: "Vega Dev", Slug: "vega-dev", Mode: "netbird-only", Active: false}
+	w := app.NewWindow("test")
+	t.Cleanup(w.Close)
+
+	p := newProfilesPane(fc)
+	p.SetWindow(w)
+	_ = p.Content()
+	p.Refresh()
+	p.selectedIdx = 1 // inactive Vega Dev
+	p.updateButtonState()
+	if p.replaceBtn.Disabled() {
+		t.Fatal("replaceBtn should be enabled for an inactive selection")
+	}
+
+	target, ok := p.selectedProfile()
+	if !ok {
+		t.Fatal("expected a selected profile")
+	}
+	raw := makeTestBundle(t)
+	done := make(chan struct{}, 1)
+	p.refreshDoneForTest = done
+	p.replaceProfileWithBytes(target, raw)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceProfileWithBytes did not complete within 2s")
+	}
+
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if len(fc.setActiveCalls) != 0 {
+		t.Errorf("replace must not switch/activate profile; setActiveCalls = %v", fc.setActiveCalls)
+	}
+	if len(fc.addProfileCalls) != 1 {
+		t.Fatalf("addProfileCalls len = %d, want 1", len(fc.addProfileCalls))
+	}
+	got := fc.addProfileCalls[0]
+	if got.Name != "Vega Dev" || got.Mode != "" || !got.Replace || got.SetActive {
+		t.Errorf("AddProfileRequest = %+v, want Name=Vega Dev Mode=\"\" Replace=true SetActive=false", got)
+	}
+	if len(got.BundleBytes) != len(raw) {
+		t.Errorf("BundleBytes len = %d, want %d", len(got.BundleBytes), len(raw))
+	}
+}
+
+func TestProfilesPane_ReplaceTargetsCapturedProfileAcrossRefresh(t *testing.T) {
+	app := test.NewTempApp(t)
+	fc := newFakeClient()
+	seedProfiles(fc)
+	fc.addProfileReply = &ipc.ProfileInfo{Name: "Vega Dev", Slug: "vega-dev", Mode: "netbird-only", Active: false}
+	w := app.NewWindow("test")
+	t.Cleanup(w.Close)
+
+	p := newProfilesPane(fc)
+	p.SetWindow(w)
+	_ = p.Content()
+	p.Refresh()
+	p.selectedIdx = 1 // inactive Vega Dev
+	p.updateButtonState()
+
+	target, ok := p.selectedProfile()
+	if !ok || target.Name != "Vega Dev" {
+		t.Fatalf("selectedProfile() = (%+v, %v), want Vega Dev", target, ok)
+	}
+
+	// Insert a profile that sorts before Vega Dev while the picker would be open.
+	now := time.Date(2026, 5, 21, 10, 0, 0, 0, time.UTC)
+	fc.mu.Lock()
+	fc.profiles = append([]ipc.ProfileInfo{
+		{Name: "Alpha Lab", Slug: "alpha-lab", Mode: "wg-cp0-only", Site: "lab-a", ExpiresAt: now.AddDate(1, 0, 0), Active: false},
+	}, fc.profiles...)
+	fc.mu.Unlock()
+	p.Refresh()
+
+	// Confirm the list index now points at a different profile.
+	if shifted, ok := p.selectedProfile(); !ok || shifted.Name == target.Name {
+		t.Fatalf("expected selected index to shift after Refresh; got (%+v, %v)", shifted, ok)
+	}
+
+	raw := makeTestBundle(t)
+	done := make(chan struct{}, 1)
+	p.refreshDoneForTest = done
+	p.replaceProfileWithBytes(target, raw)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceProfileWithBytes did not complete within 2s")
+	}
+
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if len(fc.addProfileCalls) != 1 {
+		t.Fatalf("addProfileCalls len = %d, want 1", len(fc.addProfileCalls))
+	}
+	got := fc.addProfileCalls[0]
+	if got.Name != "Vega Dev" {
+		t.Errorf("AddProfileRequest.Name = %q, want %q", got.Name, "Vega Dev")
+	}
+	if got.Mode != "" {
+		t.Errorf("AddProfileRequest.Mode = %q, want empty so daemon preserves stored mode", got.Mode)
+	}
+	if !got.Replace || got.SetActive {
+		t.Errorf("AddProfileRequest Replace=%v SetActive=%v, want true/false", got.Replace, got.SetActive)
+	}
+}
+
+func TestProfilesPane_ReplaceSurfacesError(t *testing.T) {
+	app := test.NewTempApp(t)
+	fc := newFakeClient()
+	seedProfiles(fc)
+	fc.addProfileErr = errors.New("bundle expired")
+	w := app.NewWindow("test")
+	t.Cleanup(w.Close)
+
+	p := newProfilesPane(fc)
+	p.SetWindow(w)
+	_ = p.Content()
+	p.Refresh()
+	p.selectedIdx = 1
+	p.updateButtonState()
+
+	target, ok := p.selectedProfile()
+	if !ok {
+		t.Fatal("expected a selected profile")
+	}
+	done := make(chan struct{}, 1)
+	p.refreshDoneForTest = done
+	p.replaceProfileWithBytes(target, makeTestBundle(t))
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceProfileWithBytes did not complete within 2s")
+	}
+	if !strings.Contains(p.status.Text, "bundle expired") {
+		t.Errorf("status.Text = %q, want substring %q", p.status.Text, "bundle expired")
+	}
+	if p.replaceBtn.Disabled() {
+		t.Error("replaceBtn must be re-enabled after daemon rejection")
+	}
+}
+
+func TestProfilesPane_ReplaceInvalidPreviewDoesNotCallIPC(t *testing.T) {
+	app := test.NewTempApp(t)
+	fc := newFakeClient()
+	seedProfiles(fc)
+	w := app.NewWindow("test")
+	t.Cleanup(w.Close)
+
+	p := newProfilesPane(fc)
+	p.SetWindow(w)
+	_ = p.Content()
+	p.Refresh()
+	p.selectedIdx = 1
+	p.updateButtonState()
+
+	target, ok := p.selectedProfile()
+	if !ok {
+		t.Fatal("expected a selected profile")
+	}
+	done := make(chan struct{}, 1)
+	p.refreshDoneForTest = done
+	p.replaceProfileWithBytes(target, []byte{0x01, 0x02, 0x03})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("replaceProfileWithBytes did not signal done on invalid preview")
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if len(fc.addProfileCalls) != 0 {
+		t.Errorf("invalid bundle must not call AddProfile; got %d calls", len(fc.addProfileCalls))
+	}
+}
+
+func TestProfilesPane_ExpiredRowLabel(t *testing.T) {
+	app := test.NewTempApp(t)
+	fc := newFakeClient()
+	now := time.Now().UTC()
+	fc.profiles = []ipc.ProfileInfo{
+		{Name: "Fresh", Slug: "fresh", Mode: "combined", Site: "site-a", ExpiresAt: now.Add(48 * time.Hour), Active: true},
+		{Name: "Stale", Slug: "stale", Mode: "netbird-only", Site: "site-b", ExpiresAt: now.Add(-48 * time.Hour), Active: false},
+	}
+	w := app.NewWindow("test")
+	t.Cleanup(w.Close)
+
+	p := newProfilesPane(fc)
+	p.SetWindow(w)
+	_ = p.Content()
+	p.Refresh()
+
+	lbl0 := widget.NewLabel("")
+	p.list.UpdateItem(0, lbl0)
+	if !strings.Contains(lbl0.Text, "(expires ") {
+		t.Errorf("fresh row label = %q, want '(expires '", lbl0.Text)
+	}
+	lbl1 := widget.NewLabel("")
+	p.list.UpdateItem(1, lbl1)
+	if !strings.Contains(lbl1.Text, "(expired ") {
+		t.Errorf("expired row label = %q, want '(expired '", lbl1.Text)
 	}
 }

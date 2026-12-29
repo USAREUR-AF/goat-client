@@ -25,6 +25,7 @@ license: BSD-3-Clause
 
 depends:
   - libc6
+  - libgl1                      # libGL.so.1 + GLX backend for Fyne desktop GUI
   # wireguard-tools is not strictly required (we drive the WG iface
   # directly via the netlink-WG kernel API) but ships handy diagnostics
   # like `wg show`. Keep as a Recommends, not Depends, so minimal

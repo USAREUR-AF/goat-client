@@ -9,6 +9,17 @@ import (
 	"github.com/Microsoft/go-winio"
 )
 
+// LookupGroupGID is not supported on Windows (named pipes use SDDL).
+func LookupGroupGID(name string) (uint32, error) {
+	return 0, fmt.Errorf("socket group %q is not supported on windows", name)
+}
+
+// ListenWithOptions delegates to Listen on Windows, where named-pipe
+// SDDL governs access.
+func ListenWithOptions(pipePath string, _ ListenOptions) (net.Listener, error) {
+	return Listen(pipePath)
+}
+
 // Listen creates a Windows named-pipe listener at the given path
 // (typically `\\.\pipe\goat-clientd`). The pipe ACL allows the current
 // user only — Authenticated Users do not get access — which mirrors the
@@ -34,11 +45,11 @@ func Listen(pipePath string) (net.Listener, error) {
 // implements `Pid()` for the peer process; we map that pid to the
 // process's owning sid → uid in a future phase (the goat-client uid
 // model on Windows is a placeholder — there is no uid; the SDDL above
-// is what enforces access). For now we return the daemon's own pid +
-// uid 0 so the dispatcher's "trustedUid==0 means any local peer" path
-// applies. This is acceptable because the SDDL already restricts the
-// pipe to the owning user — the IPC layer's uid check would be
-// redundant.
+// is what enforces access). For now we return zeroed credentials and the
+// Windows daemon configures AuthPolicy.AllowAll so mutating calls pass
+// the dispatcher check. This is acceptable because the SDDL already
+// restricts the pipe to the owning user — the IPC layer's uid check
+// would be redundant.
 func peerCreds(conn net.Conn) (PeerCreds, error) {
 	// go-winio's PipeConn type carries the peer pid via its `Pid()`
 	// method, but that requires a type assertion against the unexported

@@ -20,6 +20,7 @@ func peerCredsUnix(uc *net.UnixConn) (PeerCreds, error) {
 		return PeerCreds{}, fmt.Errorf("raw conn: %w", err)
 	}
 	var uid uint32
+	var gid uint32
 	var pid int32
 	var ctlErr error
 	if err := raw.Control(func(fd uintptr) {
@@ -33,17 +34,18 @@ func peerCredsUnix(uc *net.UnixConn) (PeerCreds, error) {
 			return
 		}
 		pid = int32(pidVal)
-		var euid uint32
-		euid, _, ctlErr = getpeereid(int(fd))
+		var euid, egid uint32
+		euid, egid, ctlErr = getpeereid(int(fd))
 		if ctlErr != nil {
 			return
 		}
 		uid = euid
+		gid = egid
 	}); err != nil {
 		return PeerCreds{}, fmt.Errorf("control: %w", err)
 	}
 	if ctlErr != nil {
 		return PeerCreds{}, fmt.Errorf("peer creds lookup: %w", ctlErr)
 	}
-	return PeerCreds{Uid: uid, Pid: uint32(pid)}, nil
+	return PeerCreds{Uid: uid, Gid: gid, Pid: uint32(pid)}, nil
 }

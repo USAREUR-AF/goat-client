@@ -14,8 +14,8 @@ import (
 // supplied by the caller as a net.Listener via Listen — the per-OS
 // listener-construction lives in transport_unix.go / transport_windows.go.
 type Server struct {
-	handler    Handler
-	trustedUid uint32
+	handler Handler
+	policy  AuthPolicy
 
 	mu     sync.Mutex
 	ln     net.Listener
@@ -23,12 +23,9 @@ type Server struct {
 	wg     sync.WaitGroup
 }
 
-// NewServer creates a Server. trustedUid is the only uid permitted to
-// invoke mutating methods (importBundle, connect, disconnect). Passing 0
-// disables uid enforcement (test-only — production callers should pass
-// os.Getuid()).
-func NewServer(h Handler, trustedUid uint32) *Server {
-	return &Server{handler: h, trustedUid: trustedUid}
+// NewServer creates a Server with an explicit peer authorization policy.
+func NewServer(h Handler, policy AuthPolicy) *Server {
+	return &Server{handler: h, policy: policy}
 }
 
 // Serve takes ownership of the listener and accepts connections until
@@ -68,7 +65,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 				log.Printf("ipc: peer creds lookup failed: %v", err)
 				return
 			}
-			d := NewDispatcher(s.handler, creds, s.trustedUid)
+			d := NewDispatcher(s.handler, creds, s.policy)
 			if err := d.Serve(ctx, conn, conn); err != nil {
 				log.Printf("ipc: dispatcher exited: %v", err)
 			}

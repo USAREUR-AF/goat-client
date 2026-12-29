@@ -37,31 +37,56 @@ import (
 	"github.com/USAREUR-AF/goat-client/internal/mode"
 )
 
-func main() {
-	bundlePath := flag.String("bundle", daemon.DefaultBundlePath(), "path to persisted CBOR bundle")
-	trustRootsPath := flag.String("trust-roots", daemon.DefaultTrustRootsPath(), "path to PEM file containing offline-CA Ed25519 public keys")
-	socketPath := flag.String("socket", daemon.DefaultSocketPath(), "IPC endpoint (Unix socket path or Windows named-pipe name)")
-	configPath := flag.String("config", mode.DefaultConfigPath(), "path to goat-client config.toml (v0.2 mode selector)")
-	modeFlag := flag.String("mode", "", "v0.2 active mode override (wg-cp0-only|netbird-only|combined); empty = use --config file")
-	headlessFlag := flag.Bool("headless", false, "explicit marker for headless deployments (no-op — goat-clientd never imports a GUI)")
-	importBundleFlag := flag.String("import-bundle", "", "one-shot: validate + persist the bundle at this path, then exit 0 (no IPC server)")
-	autoConnectFlag := flag.Bool("auto-connect", true, "after loading a persisted bundle, bring the active mode's subsystems up automatically (idempotent; no-op if already connected or no bundle). Disable for GUI installs where the user clicks Connect explicitly.")
-	flag.Parse()
+type daemonFlags struct {
+	bundlePath       string
+	trustRootsPath   string
+	socketPath       string
+	socketGroup      string
+	configPath       string
+	mode             string
+	headless         bool
+	importBundlePath string
+	autoConnect      bool
+}
 
-	_ = headlessFlag // accepted for explicit operator-facing clarity
+func newFlagSet(name string, out *daemonFlags) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.StringVar(&out.bundlePath, "bundle", daemon.DefaultBundlePath(), "path to persisted CBOR bundle")
+	fs.StringVar(&out.trustRootsPath, "trust-roots", daemon.DefaultTrustRootsPath(), "path to PEM file containing offline-CA Ed25519 public keys")
+	fs.StringVar(&out.socketPath, "socket", daemon.DefaultSocketPath(), "IPC endpoint (Unix socket path or Windows named-pipe name)")
+	fs.StringVar(&out.socketGroup, "socket-group", "", "optional OS group allowed to connect and invoke mutating IPC methods (Unix socket mode 0660; empty keeps 0600)")
+	fs.StringVar(&out.configPath, "config", mode.DefaultConfigPath(), "path to goat-client config.toml (v0.2 mode selector)")
+	fs.StringVar(&out.mode, "mode", "", "v0.2 active mode override (wg-cp0-only|netbird-only|combined); empty = use --config file")
+	fs.BoolVar(&out.headless, "headless", false, "explicit marker for headless deployments (no-op — goat-clientd never imports a GUI)")
+	fs.StringVar(&out.importBundlePath, "import-bundle", "", "one-shot: validate + persist the bundle at this path, then exit 0 (no IPC server)")
+	fs.BoolVar(&out.autoConnect, "auto-connect", true, "after loading a persisted bundle, bring the active mode's subsystems up automatically (idempotent; no-op if already connected or no bundle). Disable for GUI installs where the user clicks Connect explicitly.")
+	return fs
+}
+
+func main() {
+	var flags daemonFlags
+	fs := newFlagSet(os.Args[0], &flags)
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
+
+	_ = flags.headless // accepted for explicit operator-facing clarity
 
 	log.SetFlags(0)
 	log.SetPrefix("goat-clientd: ")
 
-	trustRoots, err := loadTrustRoots(*trustRootsPath)
+	trustRoots, err := loadTrustRoots(flags.trustRootsPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "trust roots: %v\n", err)
 		os.Exit(2)
 	}
 
 	var initialMode mode.Mode
-	if *modeFlag != "" {
-		m, err := mode.Parse(*modeFlag)
+	if flags.mode != "" {
+		m, err := mode.Parse(flags.mode)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "--mode: %v\n", err)
 			os.Exit(2)
@@ -69,13 +94,19 @@ func main() {
 		initialMode = m
 	}
 
+	var trustedUID uint32
+	if uid := os.Getuid(); uid >= 0 {
+		trustedUID = uint32(uid)
+	}
+
 	d, err := daemon.New(daemon.Config{
-		BundlePath:  *bundlePath,
-		SocketPath:  *socketPath,
+		BundlePath:  flags.bundlePath,
+		SocketPath:  flags.socketPath,
+		SocketGroup: flags.socketGroup,
 		TrustRoots:  trustRoots,
-		TrustedUid:  uint32(os.Getuid()),
+		TrustedUid:  trustedUID,
 		LogTailSize: 256,
-		ConfigPath:  *configPath,
+		ConfigPath:  flags.configPath,
 		InitialMode: initialMode,
 	})
 	if err != nil {
@@ -88,8 +119,8 @@ func main() {
 	// bringup playbooks where the operator drops a bundle file in place
 	// and wants a single command to take it from "file on disk" to
 	// "tunnels up".
-	if *importBundleFlag != "" {
-		if err := runImportBundleOneShot(d, *importBundleFlag); err != nil {
+	if flags.importBundlePath != "" {
+		if err := runImportBundleOneShot(d, flags.importBundlePath); err != nil {
 			fmt.Fprintf(os.Stderr, "import-bundle: %v\n", err)
 			os.Exit(1)
 		}
@@ -125,7 +156,7 @@ func main() {
 	// and treat as non-fatal — the daemon stays alive listening for
 	// IPC ImportBundle followed by Connect from a client. Idempotent:
 	// if the GUI also fires Connect, the second call is a no-op.
-	if *autoConnectFlag {
+	if flags.autoConnect {
 		go func() {
 			if err := d.Connect(ctx); err != nil {
 				log.Printf("startup auto-connect: %v (daemon idle; send connect via IPC after bundle import)", err)

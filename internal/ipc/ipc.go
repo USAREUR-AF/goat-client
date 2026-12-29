@@ -335,14 +335,46 @@ type Handler interface {
 }
 
 // PeerCreds carries the OS-level credentials the transport authenticated
-// at accept-time. Mutating methods inspect Uid against the daemon's
-// configured trusted uid.
+// at accept-time. Mutating methods inspect Uid/Gid against the daemon's
+// configured AuthPolicy.
 type PeerCreds struct {
 	Uid uint32
+	Gid uint32
 	Pid uint32
 }
 
-// ErrUnauthorized is returned to a peer that does not meet the uid
+// ListenOptions controls Unix socket ownership and permissions.
+// Leaving Group empty keeps the default mode 0600 (owner-only).
+type ListenOptions struct {
+	// Group, when non-empty on Unix, assigns the socket's group to the
+	// named OS group and sets mode 0660 so members of that group can
+	// connect without making the socket world-accessible.
+	Group string
+}
+
+// AuthPolicy determines which local peers may invoke mutating IPC
+// methods. Read-only methods are allowed for any peer that can open
+// the socket.
+type AuthPolicy struct {
+	// AllowAll disables peer-credential checks. Use only in tests and
+	// on Windows named pipes (where the pipe SDDL enforces owner-only
+	// access).
+	AllowAll bool
+	// TrustedUID is the daemon's own UID (always authorized when
+	// AllowAll is false). Unlike the earlier bare uint32 convention,
+	// TrustedUID == 0 means root (UID 0), NOT "allow all".
+	TrustedUID uint32
+	// AllowRoot permits UID 0 (root) on Unix so administrative CLI
+	// invocations (`sudo goat-client ...`) work when the daemon runs
+	// under an unprivileged service user.
+	AllowRoot bool
+	// TrustedGID, when HasTrustedGID is true, authorizes peers whose
+	// primary GID or supplementary group memberships include it.
+	TrustedGID    uint32
+	HasTrustedGID bool
+}
+
+// ErrUnauthorized is returned to a peer that does not meet the uid/gid
 // requirement for a mutating method.
 var ErrUnauthorized = errors.New("ipc: peer uid not authorized")
 

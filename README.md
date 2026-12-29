@@ -59,18 +59,11 @@ Restart the service after replacing the file.
 Use a package built for your platform and deployment. Confirm its origin with
 your operator before installation. A desktop archive contains the daemon
 and GUI. Extracting it does not register a system service.
-Before installing on Linux, get a compatible desktop service unit from
-the distributor. The bundled DEB and RPM units pass unsupported flags and
-use `Type=notify`. The daemon never sends the `READY=1` signal that systemd
-expects. The replacement needs supported flags and a compatible service
-type, such as `Type=simple`. Confirm the trust file, service account,
-socket path and bundle path with the operator.
 
-On macOS, the bundled launchd plist passes `--bundle-dir`, `--ipc-socket`
-and `--log-file`. The daemon rejects these flags. Ask the distributor
-for a package with a compatible launch daemon before installing.
-`launchctl print` shows registration even if startup fails. Check for
-a running process and confirm the client can reach it before enrollment.
+Before starting the service on Linux or macOS, install the verified
+[enrollment trust file](#desktop-enrollment-trust) at the path the packaged
+service expects (`/etc/goat-client/trust-roots.pem` on Linux,
+`/Library/Application Support/goat-client/trust-roots.pem` on macOS).
 
 On Windows, the bundled WiX and NSIS installers do not produce a working
 service with the current daemon: `goat-clientd` does not implement the
@@ -80,53 +73,48 @@ and the named pipe uses owner-only access (`LocalSystem` vs. an
 interactive desktop user). Ask the distributor for a compatible Windows
 package and confirm how the daemon is started before installing.
 
-On Linux, replace the package filename below with the actual path. Package
-installation can start the bundled unit and still report success if the
-service fails. Complete the Linux steps below the table before enrollment.
+On Linux, replace the package filename below with the actual path.
 
 | Platform | Install the approved package | After installation |
 |---|---|---|
-| Debian or Ubuntu | `sudo apt install ./goat-client.deb` | Complete the Linux steps below. |
-| Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | Complete the Linux steps below. |
+| Debian or Ubuntu | `sudo apt install ./goat-client.deb` | `systemctl is-active goat-clientd` |
+| Fedora or RHEL | `sudo dnf install ./goat-client.rpm` | `systemctl is-active goat-clientd` |
 | macOS | Open the disk image and run its signed `.pkg` installer. | `sudo launchctl print system/io.dlf-dds.goat-clientd` and confirm a running `goat-clientd` process |
 | Windows | Run the distributor's approved installer as an administrator. | Start `goat-clientd.exe` as documented by the distributor (the current daemon has no Windows SCM handler; see [troubleshooting](docs/troubleshooting.md#windows)) and confirm a running `goat-clientd` process |
 
-If the operating system rejects the package, stop and contact the
-distributor.
-
-**Linux desktop after installation**
-
-1. Have the administrator install the approved replacement as
-   `/etc/systemd/system/goat-clientd.service`. Preserve any local settings
-   and check the file and any local overrides with
-   `systemctl cat goat-clientd`. Stop if they conflict with the approved
-   settings.
-2. Reload systemd, restart the service and check it in order.
-
-   ```bash
-   sudo systemctl daemon-reload &&
-   sudo systemctl restart goat-clientd &&
-   systemctl is-active goat-clientd
-   ```
-
-3. If a step fails, stop and contact the distributor. An active service
-   alone does not confirm enrollment.
+If the operating system rejects the package or the service fails to start,
+stop and contact the distributor. An active service alone does not confirm
+enrollment.
 
 ### Desktop connection on Linux and macOS
 
-The packaged desktop launcher starts `goat-client` with no arguments (the GUI has no socket setting), so it dials `unix:///var/run/goat-clientd.sock`.
-Without `--socket`, `goat-clientd` uses a per-user default path (`$XDG_RUNTIME_DIR/goat-clientd.sock`, `~/.goat-client/goat-clientd.sock`, or `/tmp/goat-clientd.sock`) that the packaged launcher cannot reach.
-To use the packaged launcher directly, the replacement unit must pass `--socket=/var/run/goat-clientd.sock` and the service account must be able to create that socket.
-If the approved unit uses another path, such as `--socket=/run/goat-client/ipc.sock`, launch `goat-client` from the command line with `--daemon-addr=unix:///run/goat-client/ipc.sock`.
-Confirm the address with the distributor before starting the app.
+The `goat-client` desktop launcher and CLI default to the packaged service
+socket: `unix:///run/goat-client/ipc.sock` on Linux and
+`unix:///var/run/goat-client/ipc.sock` on macOS. Pass `--daemon-addr` only
+when connecting to a daemon listening on a non-default socket (for example,
+a manual local `goat-clientd` process using its per-user default socket).
 
-The Unix socket is private to its owner (mode `0600`). A normal desktop
-session under another account cannot use the Linux service running as
-`goat-client` or the macOS LaunchDaemon running as `root`. Use the app
-only when the distributor supports a session under the same account as
-the daemon. Keep the socket private. If the accounts or paths differ,
-stop and ask the operator to perform enrollment through an authorized
-client or the first-import procedure below.
+By default `goat-clientd` binds its Unix socket with mode `0600` (owner-only).
+The packaged desktop services enable group-scoped access via `--socket-group`
+(mode `0660`, never world-accessible) and enforce peer UID/GID verification
+on every mutating IPC call:
+
+- **Linux desktop (DEB / RPM):** `goat-clientd` runs as `goat-client:goat-client`
+  with `--socket-group=goat-client`. Grant a desktop user permission to
+  control the daemon by adding them to the `goat-client` group, then start a
+  fresh login session:
+
+  ```bash
+  sudo usermod -aG goat-client <user>
+  ```
+
+  Once in the `goat-client` group, launch `goat-client` normally from the
+  application menu under your own desktop account.
+- **macOS:** the LaunchDaemon runs as `root` with `--socket-group=admin`.
+  Local administrator accounts can launch `/Applications/goat-client.app`
+  directly without running the GUI as `root`.
+- **Root / service account:** `root` (`sudo goat-client ...`) and the daemon's
+  own account remain authorized on both desktop and headless installations.
 
 ## First run
 
@@ -138,9 +126,8 @@ methods. For a replacement, follow the [profile instructions](docs/quickstart.md
    if disconnected, then check **Status** for a recent handshake.
 
 2. **Manual drop for an empty profile store.** Have the operator verify
-   the signed bundle and its validity period before copying it. Legacy
-   migration can activate an expired bundle. If in doubt, stop and
-   request a fresh bundle. Check the configured
+   the signed bundle and its validity period before copying it (the daemon
+   rejects expired bundles during legacy migration). Check the configured
    bundle path and account permissions in the [manual import steps](docs/quickstart.md#3b-manual-drop-headless--scripted).
    A successful import creates an active profile. Copying another file
    to the same path and restarting cannot replace that profile.
@@ -254,14 +241,9 @@ GOARCH=amd64 VERSION=0.0.1 packaging/build-linux-pkg.sh deb
 
 Look for the `.deb` under `dist/`. See [desktop packaging](packaging/README.md)
 for RPM, macOS, Windows and headless builds. The GUI needs CGO and the
-target platform's native graphics toolchain.
-
-The desktop [DEB](packaging/deb/systemd/goat-clientd.service) and
-[RPM](packaging/rpm/systemd/goat-clientd.service) service files pass
-`--bundle-dir`, `--ipc-socket` and `--log-file`. The current
-[daemon](cmd/goat-clientd/main.go) rejects these flags. Use the local
-packages to check their contents. Deployments need a compatible service
-configuration and the [desktop trust file](#desktop-enrollment-trust).
+target platform's native graphics toolchain. Deployments still need the
+[desktop trust file](#desktop-enrollment-trust) before `goat-clientd`
+starts.
 
 For server TLS, a public build uses the system roots. If your servers use
 a private CA, add its root certificate to

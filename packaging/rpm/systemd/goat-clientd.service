@@ -5,13 +5,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=notify
-NotifyAccess=main
+Type=simple
 EnvironmentFile=-/etc/sysconfig/goat-client
 ExecStart=/usr/bin/goat-clientd \
-    --bundle-dir=/var/lib/goat-client \
-    --ipc-socket=/run/goat-client/ipc.sock \
-    --log-file=/var/log/goat-client/goat-clientd.log \
+    --bundle=/var/lib/goat-client/bundle.cbor \
+    --socket=/run/goat-client/ipc.sock \
+    --socket-group=goat-client \
+    --trust-roots=/etc/goat-client/trust-roots.pem \
     --config=/etc/goat-client/config.toml \
     $GOAT_CLIENTD_FLAGS
 Restart=on-failure
@@ -53,7 +53,8 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+SystemCallFilter=@system-service @resources @setuid
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target
