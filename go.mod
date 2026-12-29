@@ -30,7 +30,7 @@ require (
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/grafana/pyroscope-go v1.4.2 // indirect
 	github.com/grafana/pyroscope-go/godeltaprof v0.1.11 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.26.3 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
 	github.com/jezek/xgb v1.3.0 // indirect
 	github.com/kirides/go-d3d v1.0.1 // indirect
 	github.com/klauspost/compress v1.18.7 // indirect
