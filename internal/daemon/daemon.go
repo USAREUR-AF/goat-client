@@ -123,23 +123,24 @@ type Config struct {
 type Daemon struct {
 	cfg Config
 
-	mu             sync.RWMutex
-	currentMode    mode.Mode
-	currentBundle  *bundle.EnrollmentBundle
-	currentSlug    string // active profile slug; "" when no profile loaded
-	manager        TunnelManager
-	mesh           innermesh.Mesh
-	dnsAdapter     tunneldns.Adapter
-	startedAt      time.Time
-	lastConnect    time.Time
-	lastErr        error
-	logTail        []string
-	logIdx         int
-	meshFactory    func() innermesh.Mesh
-	tunnelFactory  func() TunnelManager
-	store          *profile.Store
-	socketGroupGID uint32
-	hasSocketGroup bool
+	mu                sync.RWMutex
+	currentMode       mode.Mode
+	currentBundle     *bundle.EnrollmentBundle
+	currentSlug       string // active profile slug; "" when no profile loaded
+	manager           TunnelManager
+	mesh              innermesh.Mesh
+	meshProfileManual bool // true when mesh was configured via SetInnerMeshProfile rather than currentBundle
+	dnsAdapter        tunneldns.Adapter
+	startedAt         time.Time
+	lastConnect       time.Time
+	lastErr           error
+	logTail           []string
+	logIdx            int
+	meshFactory       func() innermesh.Mesh
+	tunnelFactory     func() TunnelManager
+	store             *profile.Store
+	socketGroupGID    uint32
+	hasSocketGroup    bool
 }
 
 // New constructs a Daemon. Side-effect-free until LoadPersistedBundle /
@@ -287,6 +288,7 @@ func (d *Daemon) adoptProfile(slug string, p *profile.Profile) {
 	d.mu.Lock()
 	d.currentBundle = p.Bundle
 	d.currentSlug = slug
+	d.meshProfileManual = false
 	if p.Mode.Valid() {
 		d.currentMode = p.Mode
 	}
@@ -335,6 +337,7 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 	d.mu.Lock()
 	mesh := d.mesh
 	d.mesh = nil
+	d.meshProfileManual = false
 	d.mu.Unlock()
 	if mesh != nil {
 		if err := mesh.Disconnect(ctx); err != nil {
@@ -402,6 +405,7 @@ func (d *Daemon) ImportBundle(ctx context.Context, req ipc.ImportBundleRequest) 
 		}
 		d.mu.Lock()
 		d.currentBundle = b
+		d.meshProfileManual = false
 		d.mu.Unlock()
 	} else {
 		info, err := d.store.Add(profile.AddProfileRequest{
@@ -418,6 +422,7 @@ func (d *Daemon) ImportBundle(ctx context.Context, req ipc.ImportBundleRequest) 
 		d.mu.Lock()
 		d.currentBundle = b
 		d.currentSlug = info.Slug
+		d.meshProfileManual = false
 		d.mu.Unlock()
 	}
 
@@ -555,6 +560,7 @@ func (d *Daemon) SetMode(ctx context.Context, req ipc.SetModeRequest) (ipc.SetMo
 		d.mu.Lock()
 		mesh := d.mesh
 		d.mesh = nil
+		d.meshProfileManual = false
 		d.mu.Unlock()
 		if mesh != nil {
 			if err := mesh.Disconnect(ctx); err != nil {
@@ -569,6 +575,7 @@ func (d *Daemon) SetMode(ctx context.Context, req ipc.SetModeRequest) (ipc.SetMo
 		mesh := d.meshFactory()
 		d.mu.Lock()
 		d.mesh = mesh
+		d.meshProfileManual = false
 		d.mu.Unlock()
 	}
 
@@ -604,10 +611,12 @@ func (d *Daemon) SetMode(ctx context.Context, req ipc.SetModeRequest) (ipc.SetMo
 		mesh := d.mesh
 		d.mu.RUnlock()
 		if mesh != nil {
-			if err := mesh.Configure(meshConfigFromBundle(activeBundle)); err != nil {
+			if err := d.configureMeshFromBundle(mesh, activeBundle); err != nil {
+				d.mu.Lock()
+				d.lastErr = err
+				d.mu.Unlock()
 				d.logf("setMode mesh configure: %v", err)
-			}
-			if err := mesh.Connect(ctx); err != nil {
+			} else if err := mesh.Connect(ctx); err != nil {
 				d.logf("setMode mesh up: %v", err)
 			}
 		}
@@ -683,7 +692,15 @@ func (d *Daemon) SetInnerMeshProfile(_ context.Context, req ipc.SetInnerMeshProf
 	if len(req.PreSharedKey) > 0 {
 		cfg.PreSharedKey = append([]byte(nil), req.PreSharedKey...)
 	}
-	return mesh.Configure(cfg)
+	if err := mesh.Configure(cfg); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	if d.mesh == mesh {
+		d.meshProfileManual = true
+	}
+	d.mu.Unlock()
+	return nil
 }
 
 // EnableInnerMesh brings the inner mesh up (Connect). Mode-gated:
@@ -694,12 +711,29 @@ func (d *Daemon) EnableInnerMesh(ctx context.Context) error {
 	d.mu.RLock()
 	mesh := d.mesh
 	m := d.currentMode
+	b := d.currentBundle
+	manual := d.meshProfileManual
 	d.mu.RUnlock()
 	if !m.IncludesNetbird() {
 		return fmt.Errorf("enableInnerMesh: mode %q does not include inner mesh", m)
 	}
 	if mesh == nil {
 		return errors.New("enableInnerMesh: inner-mesh manager not constructed")
+	}
+	if !manual && b != nil {
+		if err := b.CheckExpiry(time.Now()); err != nil {
+			d.mu.Lock()
+			d.lastErr = err
+			d.mu.Unlock()
+			return err
+		}
+		if err := d.configureMeshFromBundle(mesh, b); err != nil {
+			d.mu.Lock()
+			d.lastErr = err
+			d.mu.Unlock()
+			d.logf("enableInnerMesh configure: %v", err)
+			return fmt.Errorf("enableInnerMesh configure: %w", err)
+		}
 	}
 	return mesh.Connect(ctx)
 }
@@ -800,10 +834,15 @@ func (d *Daemon) Connect(ctx context.Context) error {
 			mesh = d.meshFactory()
 			d.mu.Lock()
 			d.mesh = mesh
+			d.meshProfileManual = false
 			d.mu.Unlock()
 		}
-		if err := mesh.Configure(meshConfigFromBundle(b)); err != nil {
+		if err := d.configureMeshFromBundle(mesh, b); err != nil {
+			d.mu.Lock()
+			d.lastErr = err
+			d.mu.Unlock()
 			d.logf("mesh configure: %v", err)
+			return fmt.Errorf("mesh configure: %w", err)
 		}
 		if err := mesh.Connect(ctx); err != nil {
 			d.mu.Lock()
@@ -847,23 +886,25 @@ func (d *Daemon) Disconnect(ctx context.Context) error {
 	return nil
 }
 
-// meshConfigFromBundle derives an inner-mesh Config from a verified
-// EnrollmentBundle. When the bundle has no inner_mesh_setup field
-// (HasInnerMesh returns false) the returned Config is zero — the
-// caller treats this as "no inner-mesh setup data" and falls back
-// (e.g., refuses to bring the inner mesh up, or keeps the mesh at
-// rest in wg-cp0-only mode). Errors other than missing-setup
-// (programmer error: nil bundle) surface to the caller.
-func meshConfigFromBundle(b *bundle.EnrollmentBundle) innermesh.Config {
+// configureMeshFromBundle derives an inner-mesh Config from a verified
+// EnrollmentBundle and applies it to mesh. Returns an error when the
+// bundle carries no inner_mesh_setup or when mesh.Configure rejects the
+// config; callers must skip mesh.Connect on error so a previously
+// configured mesh cannot silently reconnect using stale credentials.
+func (d *Daemon) configureMeshFromBundle(mesh innermesh.Mesh, b *bundle.EnrollmentBundle) error {
 	cfg, err := innermesh.FromBundle(b)
 	if err != nil {
-		// Missing inner_mesh_setup is the common case (v1 bundles +
-		// wg-cp0-only deployments); return zero Config silently.
-		// Nil bundle would be a programmer error — also return zero
-		// rather than panic, matching the pre-FromBundle behaviour.
-		return innermesh.Config{}
+		return err
 	}
-	return cfg
+	if err := mesh.Configure(cfg); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	if d.mesh == mesh {
+		d.meshProfileManual = false
+	}
+	d.mu.Unlock()
+	return nil
 }
 
 // GetDiagnostics returns the rolling log buffer + bookkeeping.
@@ -971,6 +1012,7 @@ func (d *Daemon) AddProfile(ctx context.Context, req ipc.AddProfileRequest) (ipc
 			d.mu.Lock()
 			if info.Slug == d.currentSlug {
 				d.currentBundle = loaded.Bundle
+				d.meshProfileManual = false
 			}
 			d.mu.Unlock()
 		}
@@ -1073,14 +1115,14 @@ func (d *Daemon) GetActiveProfile(_ context.Context) (ipc.GetActiveProfileReply,
 // by SetActiveProfile + AddProfile{SetActive: true}. Returns the
 // previous active slug. Order of operations:
 //
-//   1. Load target profile (parses + adopts bundle bytes).
-//   2. Tear down all currently-running legs (DNS, outer, inner mesh).
-//   3. Adopt the new bundle + mode + slug atomically.
-//   4. Bring the new mode's legs up (best-effort; per-leg errors
-//      surface via Diagnostics).
-//   5. Write active.json LAST — a crash mid-bring-up leaves the
-//      previous active marker so the next start-up picks a profile
-//      whose state we already know.
+//  1. Load target profile (parses + adopts bundle bytes).
+//  2. Tear down all currently-running legs (DNS, outer, inner mesh).
+//  3. Adopt the new bundle + mode + slug atomically.
+//  4. Bring the new mode's legs up (best-effort; per-leg errors
+//     surface via Diagnostics).
+//  5. Write active.json LAST — a crash mid-bring-up leaves the
+//     previous active marker so the next start-up picks a profile
+//     whose state we already know.
 func (d *Daemon) setActiveLocked(ctx context.Context, slug string) (string, error) {
 	target, err := d.store.Load(slug)
 	if err != nil {
@@ -1116,12 +1158,14 @@ func (d *Daemon) setActiveLocked(ctx context.Context, slug string) (string, erro
 	// SetMode's reconcile path.
 	if newMode.IncludesNetbird() && d.mesh == nil {
 		d.mesh = d.meshFactory()
+		d.meshProfileManual = false
 	}
 	if !newMode.IncludesNetbird() && d.mesh != nil {
 		// Old mesh handle is gone after teardown above; nil out the
 		// pointer so the next Connect/SetActive that re-enters
 		// inner-mesh territory creates a fresh one.
 		d.mesh = nil
+		d.meshProfileManual = false
 	}
 	mesh := d.mesh
 	d.mu.Unlock()
@@ -1149,10 +1193,9 @@ func (d *Daemon) setActiveLocked(ctx context.Context, slug string) (string, erro
 		d.logf("setActiveProfile derive tunnel: %v", err)
 	}
 	if newMode.IncludesNetbird() && mesh != nil {
-		if err := mesh.Configure(meshConfigFromBundle(target.Bundle)); err != nil {
+		if err := d.configureMeshFromBundle(mesh, target.Bundle); err != nil {
 			d.logf("setActiveProfile mesh configure: %v", err)
-		}
-		if err := mesh.Connect(ctx); err != nil {
+		} else if err := mesh.Connect(ctx); err != nil {
 			d.logf("setActiveProfile mesh up: %v", err)
 		}
 	}
@@ -1182,6 +1225,7 @@ func (d *Daemon) tearDownMode(ctx context.Context, m mode.Mode) error {
 		d.mu.Lock()
 		mesh := d.mesh
 		d.mesh = nil
+		d.meshProfileManual = false
 		d.mu.Unlock()
 		if mesh != nil {
 			if err := mesh.Disconnect(ctx); err != nil {
@@ -1207,6 +1251,7 @@ func (d *Daemon) tearDownAll(ctx context.Context) error {
 	d.mu.Lock()
 	mesh := d.mesh
 	d.mesh = nil
+	d.meshProfileManual = false
 	d.mu.Unlock()
 	if mesh != nil {
 		if err := mesh.Disconnect(ctx); err != nil {

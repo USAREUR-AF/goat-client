@@ -695,3 +695,198 @@ func TestSetModeSkipsBringUpOnExpiredActiveBundle(t *testing.T) {
 		t.Errorf("daemon InnerMesh.State = %q, want not connected", status.InnerMesh.State)
 	}
 }
+
+// trackingMesh mirrors Netbird's Configure/Disconnect semantics:
+// Configure rejects empty ManagementURL/SetupKey without overwriting
+// the prior config, Disconnect retains the stored config, and every
+// Connect records which ManagementURL it attempted.
+type trackingMesh struct {
+	inner        *innermesh.Fake
+	cfg          innermesh.Config
+	configureErr error
+	connectURLs  []string
+}
+
+func newTrackingMesh() *trackingMesh {
+	return &trackingMesh{inner: innermesh.NewFake()}
+}
+
+func (m *trackingMesh) Configure(cfg innermesh.Config) error {
+	if m.configureErr != nil {
+		return m.configureErr
+	}
+	if cfg.ManagementURL == "" {
+		return errors.New("innermesh/netbird: Config.ManagementURL required")
+	}
+	if cfg.SetupKey == "" {
+		return errors.New("innermesh/netbird: Config.SetupKey required")
+	}
+	m.cfg = cfg
+	return m.inner.Configure(cfg)
+}
+
+func (m *trackingMesh) Connect(ctx context.Context) error {
+	if m.cfg.ManagementURL == "" {
+		return errors.New("innermesh/netbird: not configured")
+	}
+	m.connectURLs = append(m.connectURLs, m.cfg.ManagementURL)
+	return m.inner.Connect(ctx)
+}
+
+func (m *trackingMesh) Disconnect(ctx context.Context) error { return m.inner.Disconnect(ctx) }
+func (m *trackingMesh) State() innermesh.State               { return m.inner.State() }
+func (m *trackingMesh) Stats() (innermesh.Stats, error)      { return m.inner.Stats() }
+func (m *trackingMesh) Logs(tail int) []string               { return m.inner.Logs(tail) }
+func (m *trackingMesh) Close() error                         { return m.inner.Close() }
+
+func TestReconnectAfterReplaceWithoutInnerMeshDoesNotReuseStaleSettings(t *testing.T) {
+	withMesh := mintTestBundle(t, true, "http://old-mgmt.example.invalid")
+	withoutMesh := mintTestBundleWithRoots(t, true, "", withMesh.roots)
+	ft := newFakeTunnel()
+	tm := newTrackingMesh()
+	dir := t.TempDir()
+	d, err := New(Config{
+		BundlePath:        filepath.Join(dir, "bundle.cbor"),
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        withMesh.roots,
+		InitialMode:       mode.Combined,
+		InnerMeshFactory:  func() innermesh.Mesh { return tm },
+		TunnelFactory:     func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.Combined),
+		BundleBytes: withMesh.bytes,
+		SetActive:   true,
+	}); err != nil {
+		t.Fatalf("AddProfile alpha: %v", err)
+	}
+	if len(tm.connectURLs) != 1 || tm.connectURLs[0] != "http://old-mgmt.example.invalid" {
+		t.Fatalf("initial mesh connectURLs = %v, want [http://old-mgmt.example.invalid]", tm.connectURLs)
+	}
+
+	// Replace active alpha with a valid bundle that carries no inner-mesh setup.
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		BundleBytes: withoutMesh.bytes,
+		Replace:     true,
+		SetActive:   false,
+	}); err != nil {
+		t.Fatalf("AddProfile(replace without mesh): %v", err)
+	}
+	if err := d.Disconnect(ctx); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+
+	// Reconnecting must surface the configuration error and never reuse the
+	// previous bundle's NetBird settings.
+	if err := d.Connect(ctx); !errors.Is(err, innermesh.ErrBundleMissingInnerMeshSetup) {
+		t.Fatalf("Connect after replace without mesh err = %v, want ErrBundleMissingInnerMeshSetup", err)
+	}
+	if len(tm.connectURLs) != 1 {
+		t.Fatalf("mesh.Connect called after configure failure: connectURLs = %v, want single initial connect", tm.connectURLs)
+	}
+	if st := tm.State(); st != innermesh.StateClosed {
+		t.Errorf("mesh state = %v, want closed", st)
+	}
+
+	// Direct inner-mesh retry must also refuse to reuse the stale settings.
+	if err := d.EnableInnerMesh(ctx); !errors.Is(err, innermesh.ErrBundleMissingInnerMeshSetup) {
+		t.Fatalf("EnableInnerMesh after replace without mesh err = %v, want ErrBundleMissingInnerMeshSetup", err)
+	}
+	if len(tm.connectURLs) != 1 {
+		t.Fatalf("EnableInnerMesh reused stale mesh settings: connectURLs = %v", tm.connectURLs)
+	}
+
+	// Also verify a mesh.Configure error on a bundle that does carry setup
+	// skips mesh.Connect and returns the error.
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		BundleBytes: withMesh.bytes,
+		Replace:     true,
+		SetActive:   false,
+	}); err != nil {
+		t.Fatalf("AddProfile(restore with mesh): %v", err)
+	}
+	cfgErr := errors.New("injected configure failure")
+	tm.configureErr = cfgErr
+	if err := d.Connect(ctx); !errors.Is(err, cfgErr) {
+		t.Fatalf("Connect with mesh.Configure failure err = %v, want %v", err, cfgErr)
+	}
+	if len(tm.connectURLs) != 1 {
+		t.Fatalf("mesh.Connect called despite mesh.Configure error: connectURLs = %v", tm.connectURLs)
+	}
+}
+
+func TestEnableInnerMeshChecksExpiryAndPreservesManualProfile(t *testing.T) {
+	valid := mintTestBundle(t, true, "http://bundle-mgmt.example.invalid")
+	exp := mintExpiredTestBundleWithRoots(t, valid.roots)
+	ft := newFakeTunnel()
+	tm := newTrackingMesh()
+	dir := t.TempDir()
+	d, err := New(Config{
+		BundlePath:        filepath.Join(dir, "bundle.cbor"),
+		ProfilesDir:       filepath.Join(dir, "profiles"),
+		ActiveProfilePath: filepath.Join(dir, "active.json"),
+		SocketPath:        filepath.Join(dir, "ipc.sock"),
+		ConfigPath:        filepath.Join(dir, "config.toml"),
+		TrustRoots:        valid.roots,
+		InitialMode:       mode.NetbirdOnly,
+		InnerMeshFactory:  func() innermesh.Mesh { return tm },
+		TunnelFactory:     func() TunnelManager { return ft },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := d.AddProfile(ctx, ipc.AddProfileRequest{
+		Name:        "alpha",
+		Mode:        string(mode.NetbirdOnly),
+		BundleBytes: valid.bytes,
+		SetActive:   true,
+	}); err != nil {
+		t.Fatalf("AddProfile alpha: %v", err)
+	}
+	if err := d.DisableInnerMesh(ctx); err != nil {
+		t.Fatalf("DisableInnerMesh: %v", err)
+	}
+	beforeRetry := len(tm.connectURLs)
+
+	// Simulate the active bundle expiring while the mesh is disabled.
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "alpha.cbor"), exp.bytes, 0o600); err != nil {
+		t.Fatalf("expire alpha: %v", err)
+	}
+	if err := d.LoadPersistedBundle(); err != nil {
+		t.Fatalf("LoadPersistedBundle: %v", err)
+	}
+
+	// Bundle-derived inner-mesh retry must fail closed on the expired bundle.
+	if err := d.EnableInnerMesh(ctx); !errors.Is(err, bundle.ErrExpired) {
+		t.Fatalf("EnableInnerMesh(expired bundle) err = %v, want bundle.ErrExpired", err)
+	}
+	if len(tm.connectURLs) != beforeRetry {
+		t.Fatalf("mesh.Connect called on expired bundle: connectURLs = %v", tm.connectURLs)
+	}
+
+	// An independently configured mesh profile via SetInnerMeshProfile must
+	// still be allowed to connect.
+	if err := d.SetInnerMeshProfile(ctx, ipc.SetInnerMeshProfileRequest{
+		ManagementURL: "http://manual-mgmt.example.invalid",
+		SetupKey:      "manual-setup-key",
+	}); err != nil {
+		t.Fatalf("SetInnerMeshProfile: %v", err)
+	}
+	if err := d.EnableInnerMesh(ctx); err != nil {
+		t.Fatalf("EnableInnerMesh(manual profile): %v", err)
+	}
+	if len(tm.connectURLs) != beforeRetry+1 || tm.connectURLs[len(tm.connectURLs)-1] != "http://manual-mgmt.example.invalid" {
+		t.Fatalf("manual profile connectURLs = %v, want trailing http://manual-mgmt.example.invalid", tm.connectURLs)
+	}
+}
